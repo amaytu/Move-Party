@@ -99,6 +99,7 @@ namespace Imitacoes.Game
         private Color liveColor = Color.white;
         private int lastPlayerCount = PlayerRoster.MinPlayers;
         private float fpsSmoothed = 60f;
+        private bool showPerformance;
         private MenuKeyboardNavigator navigator;
 
         // ------------------------------------------------------------------ Contexto para os estados
@@ -351,6 +352,15 @@ namespace Imitacoes.Game
 
         private void Awake()
         {
+            // O projeto está com vSync desligado (menos atraso) e sem limite de FPS: a tela era desenhada
+            // centenas de vezes por segundo, roubando GPU do modelo de pose da webcam. Limita na taxa do monitor:
+            // mesmo atraso de tela, GPU livre para a inferência.
+            if (QualitySettings.vSyncCount == 0 && Application.targetFrameRate <= 0)
+            {
+                double refresh = Screen.currentResolution.refreshRateRatio.value;
+                Application.targetFrameRate = Mathf.Clamp(Mathf.RoundToInt((float)refresh), 60, 240);
+            }
+
             if (!ValidateReferences())
             {
                 enabled = false;
@@ -457,7 +467,7 @@ namespace Imitacoes.Game
             if (live != null && live.isActiveAndEnabled)
             {
                 live.SetColor(liveColor, 1f);
-                live.Render(body.ActiveBody);
+                live.Render(body.DisplayBody); // versão para a tela: ~30 ms adiantada (menos atraso visível)
             }
         }
 
@@ -577,7 +587,13 @@ namespace Imitacoes.Game
 
         private void HandleDebugKeys()
         {
-            if (!settings.DebugKeysActive) return;
+            // F1 também na versão final: mostra só a linha de desempenho (para medir o atraso da webcam).
+            Keyboard f1kb = Keyboard.current;
+            if (!settings.DebugKeysActive)
+            {
+                if (f1kb != null && f1kb.f1Key.wasPressedThisFrame) showPerformance = !showPerformance;
+                return;
+            }
             Keyboard kb = Keyboard.current;
             if (kb == null) return;
 
@@ -598,19 +614,28 @@ namespace Imitacoes.Game
 
         private void UpdateDebugOverlay()
         {
-            if (!settings.DebugKeysActive || !showDebugOverlay)
+            fpsSmoothed = Mathf.Lerp(fpsSmoothed, 1f / Mathf.Max(0.0001f, Time.unscaledDeltaTime), 0.05f);
+            IBodySource source = body.CurrentSource;
+            string performance = $"Tela {fpsSmoothed:0} fps" +
+                                 (source is IBodySourceDiagnostics diag ? "  |  " + diag.DiagnosticsSummary : string.Empty);
+
+            if (!settings.DebugKeysActive)
+            {
+                ui.SetDebug(showPerformance ? performance + "\nF1 = esconder" : null);
+                return;
+            }
+            if (!showDebugOverlay)
             {
                 ui.SetDebug(null);
                 return;
             }
 
-            fpsSmoothed = Mathf.Lerp(fpsSmoothed, 1f / Mathf.Max(0.0001f, Time.unscaledDeltaTime), 0.05f);
-            IBodySource source = body.CurrentSource;
             string sourceInfo = source != null ? $"{source.SourceName} ({source.Status})" : "nenhuma";
             ui.SetDebug(
                 $"Estado: {CurrentState}\n" +
                 $"Fonte: {sourceInfo}  |  modo {body.Mode}\n" +
-                $"Corpos: {body.VisibleBodyCount}  |  estável {body.StableTrackingTime:0.0}s  |  {fpsSmoothed:0} fps\n" +
+                $"Corpos: {body.VisibleBodyCount}  |  estável {body.StableTrackingTime:0.0}s\n" +
+                performance + "\n" +
                 "Enter = confirmar  Esc/P = pausa  Backspace = menu  F1 = info  F2 = fonte  F3 = trocar webcam  " +
                 "(mock: Espaço = mãos pra cima, H = sair)");
         }

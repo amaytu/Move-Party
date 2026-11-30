@@ -57,3 +57,11 @@ desktop.ini
 # Modelos de pose da webcam (baixados pelo editor: Imitações ▸ Webcam ▸ Baixar modelos)
 /[Aa]ssets/_Imitacoes/Resources/Models/
 /[Aa]ssets/_Imitacoes/Resources/Models.meta
+
+# Simulador (Tools/PipelineSim)
+/Tools/PipelineSim/bin/
+/Tools/PipelineSim/obj/
+/Tools/PipelineSim/*.json
+/Tools/PipelineSim/*.csv
+/Tools/PipelineSim/python/*.npy
+/Tools/PipelineSim/python/*.png

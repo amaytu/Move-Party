@@ -83,6 +83,51 @@ namespace Imitacoes.Editor
             }
         }
 
+        /// <summary>
+        /// Versão PC sem nenhum diálogo, para o GitHub Actions (GameCI) ou linha de comando:
+        /// <c>Unity -batchmode -executeMethod Imitacoes.Editor.FinalBuild.BuildPcCI [-customBuildPath caminho\Imitacoes.exe]</c>.
+        /// Sai com código 0 (ok), 1 (build falhou) ou 2 (modelos de pose ausentes).
+        /// </summary>
+        public static void BuildPcCI()
+        {
+            string path = GetCommandLineArg("-customBuildPath");
+            if (string.IsNullOrEmpty(path)) path = Path.Combine(PcOutputFolder, ExeName);
+            if (!path.EndsWith(".exe")) path = Path.Combine(path, ExeName);
+
+            if (!Imitacoes.EditorTools.WebcamModels.AllPresent && !Imitacoes.EditorTools.WebcamModels.Download(interactive: false))
+            {
+                Debug.LogError("[Imitações] Modelos de pose ausentes e o download falhou: a versão PC não teria webcam.");
+                EditorApplication.Exit(2);
+                return;
+            }
+
+            ApplyPlayerSettings();
+            string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
+            if (!scenes.Contains(MainScene)) scenes = new[] { MainScene }.Concat(scenes).ToArray();
+
+            BuildReport report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = scenes,
+                locationPathName = path,
+                target = BuildTarget.StandaloneWindows64,
+                targetGroup = BuildTargetGroup.Standalone,
+                options = BuildOptions.None,
+            });
+
+            BuildSummary summary = report.summary;
+            Debug.Log($"[Imitações] Build PC: {summary.result} em {path} " +
+                      $"({summary.totalSize / (1024f * 1024f):0} MB, {summary.totalTime.TotalSeconds:0} s, {summary.totalErrors} erros).");
+            EditorApplication.Exit(summary.result == BuildResult.Succeeded ? 0 : 1);
+        }
+
+        private static string GetCommandLineArg(string name)
+        {
+            string[] args = System.Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+                if (args[i] == name) return args[i + 1];
+            return null;
+        }
+
         /// <summary>A versão PC depende dos modelos de pose (pasta Resources): baixa se faltarem.</summary>
         private static bool EnsureWebcamModels()
         {

@@ -71,6 +71,12 @@ namespace Imitacoes.Scoring
         [SerializeField, Range(0f, 1f), Tooltip("Distância quando o imitador não aparece no frame.")]
         private float missingFrameDistance = 1f;
 
+        [Header("Tremor")]
+        [SerializeField, Range(0f, 4f), Tooltip("Suavização CENTRADA das gravações antes de comparar (σ em frames a 30 fps; " +
+            "0 = desligada). Sem atraso nenhum: a nota é calculada depois da gravação. Tira o tremor do sensor/modelo, " +
+            "que antes baixava a nota de quem imitava perfeitamente.")]
+        private float temporalSmoothingFrames = 1.5f;
+
         [Header("Dynamic Time Warping")]
         [SerializeField, Range(1, 4), Tooltip("Compara 1 a cada N frames (2 = 15 fps): menos ruído e mais rápido.")]
         private int frameStep = 2;
@@ -98,6 +104,13 @@ namespace Imitacoes.Scoring
         };
 
         private readonly float[] groupWeights = new float[6];
+
+        /// <summary>Suavização centrada das gravações (σ em frames). Ajustável por código (testes/simulação).</summary>
+        public float TemporalSmoothingFrames
+        {
+            get => temporalSmoothingFrames;
+            set => temporalSmoothingFrames = Mathf.Clamp(value, 0f, 4f);
+        }
         private float[] boneWeights = new float[0];
         private float turnWeight;
 
@@ -110,8 +123,8 @@ namespace Imitacoes.Scoring
 
             CacheGroupWeights();
 
-            List<PoseFeatures> refFeatures = PoseFeatures.FromFrames(reference.Frames, frameStep, inferredJointWeight);
-            List<PoseFeatures> attFeatures = PoseFeatures.FromFrames(attempt.Frames, frameStep, inferredJointWeight);
+            List<PoseFeatures> refFeatures = PoseFeatures.FromFrames(reference.Frames, frameStep, inferredJointWeight, temporalSmoothingFrames);
+            List<PoseFeatures> attFeatures = PoseFeatures.FromFrames(attempt.Frames, frameStep, inferredJointWeight, temporalSmoothingFrames);
 
             // Mestre que não aparece em nenhum frame: não há o que imitar.
             if (FractionValid(refFeatures) <= 0f) return new ComparisonResult(0f, 1f, false, FractionValid(attFeatures));

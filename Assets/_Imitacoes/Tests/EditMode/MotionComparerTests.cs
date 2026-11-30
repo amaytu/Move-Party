@@ -150,6 +150,38 @@ namespace Imitacoes.Tests
             Assert.AreEqual(0f, Cmp(master, Clip(t => Wave(t))).Score);
         }
 
+        [Test]
+        public void TremorDoSensor_NaoDerrubaQuemImitaBem()
+        {
+            // Webcam: ~2 cm de tremor por joint (medido no BlazePose). Mesmo movimento, tremores diferentes.
+            MotionClip master = Noisy(Clip(t => Wave(t)), 0.02f, 1);
+            MotionClip attempt = Noisy(Clip(t => Wave(t)), 0.02f, 2);
+
+            comparer.TemporalSmoothingFrames = 0f;
+            float semSuavizar = Cmp(master, attempt).Score;
+            comparer.TemporalSmoothingFrames = 1.5f;
+            float comSuavizar = Cmp(master, attempt).Score;
+
+            TestContext.WriteLine($"tremor 2 cm: {semSuavizar:0} sem suavização centrada → {comSuavizar:0} com");
+            Assert.GreaterOrEqual(comSuavizar, 90f);
+            Assert.GreaterOrEqual(comSuavizar, semSuavizar);
+        }
+
+        private static MotionClip Noisy(MotionClip clip, float sigma, int seed)
+        {
+            var rng = new System.Random(seed);
+            float G() => (float)(System.Math.Sqrt(-2 * System.Math.Log(1 - rng.NextDouble())) * System.Math.Cos(2 * System.Math.PI * rng.NextDouble())) * sigma;
+            foreach (BodyFrame frame in clip.Frames)
+                for (int i = 0; i < BodyFrame.JointCount; i++)
+                {
+                    JointData j = frame.Joints[i];
+                    if (!j.IsUsable) continue;
+                    j.Position += new Vector3(G(), G(), G());
+                    frame.Joints[i] = j;
+                }
+            return clip;
+        }
+
         // ------------------------------------------------------------------ Gerador de movimento
 
         /// <summary>Acenar com os dois braços (abdução oscilando entre 0,2 e 2,8 rad).</summary>

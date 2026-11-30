@@ -13,14 +13,17 @@ namespace Imitacoes.Webcam
     /// Fonte de esqueletos pela WEBCAM, com estimativa de pose por aprendizado de máquina
     /// (BlazePose do MediaPipe rodando no Unity Inference Engine, na GPU). Substitui o Kinect no PC.
     ///
-    /// <para><b>Rápido e fluido</b> (a referência é o Starri):</para>
+    /// <para><b>Rápido e fluido</b> (decisões medidas na simulação do pipeline, ver Docs/WEBCAM_DESEMPENHO.md):</para>
     /// <list type="bullet">
     /// <item>Toda a imagem fica na GPU: recorte/rotação por compute shader direto no tensor de entrada.</item>
     /// <item>O detector de pessoa só roda para ACHAR o jogador. Depois, cada frame usa a região do frame
     ///   anterior (landmarks auxiliares 33/34), como o MediaPipe: um modelo por frame em vez de dois.</item>
-    /// <item>Leitura assíncrona dos resultados (Awaitable): o jogo nunca trava esperando a GPU.</item>
-    /// <item>Qualidade automática: começa no modelo "full"; se o PC não der conta (média acima de
-    ///   <see cref="autoLiteThresholdMs"/>), troca sozinho para o "lite".</item>
+    /// <item><b>Pipeline com 2 frames na GPU</b>: a imagem nova vai para o modelo enquanto o resultado da anterior
+    ///   ainda está voltando da GPU (leitura assíncrona). Sem isso, a leitura assíncrona derruba a webcam de
+    ///   30 para ~20 esqueletos/s. Com 3 frames o atraso piora (fila na GPU).</item>
+    /// <item><b>Sem quadros de espera</b>: a imagem é mandada para o modelo no MESMO quadro em que chega.</item>
+    /// <item>Qualidade automática: modelo "full"; só troca para o "lite" (3× mais tremor) se o PC entregar
+    ///   menos de <see cref="autoLiteBelowSkeletonsPerSecond"/> esqueletos/s por 3 s seguidos.</item>
     /// </list>
     ///
     /// <para><b>Fiel ao movimento:</b> usa os pontos 3D "do mundo" do BlazePose (metros, origem no quadril),
@@ -33,15 +36,15 @@ namespace Imitacoes.Webcam
     /// </summary>
     [AddComponentMenu("Imitações/Webcam Body Source")]
     [DefaultExecutionOrder(-100)] // publica o frame antes dos consumidores no mesmo Update
-    public sealed class WebcamBodySource : BodySourceBehaviour
+    public sealed class WebcamBodySource : BodySourceBehaviour, IBodySourceDiagnostics
     {
         public enum ModelQuality
         {
-            /// <summary>Full; cai para Lite se o PC estiver lento.</summary>
+            /// <summary>Full; cai para Lite se o PC não acompanhar.</summary>
             Auto,
             /// <summary>Mais preciso (~13 MB).</summary>
             Full,
-            /// <summary>Mais rápido (~5 MB), para PCs fracos / vídeo integrado.</summary>
+            /// <summary>Mais rápido (~5 MB), para PCs fracos / vídeo integrado. ~3× mais tremor.</summary>
             Lite
         }
 
@@ -49,12 +52,15 @@ namespace Imitacoes.Webcam
         private const string ModelsFolder = "Models/BlazePose/";
         private const string ShaderPath = "Shaders/ImitacoesAffineSample";
 
+        /// <summary>Frames na GPU ao mesmo tempo. 2 é o melhor na simulação (3 aumenta o atraso).</summary>
+        private const int SlotCount = 2;
+
         [Header("Câmera")]
         [SerializeField, Tooltip("Nome da webcam. Vazio = a última escolhida (F3) ou a primeira da lista.")]
         private string deviceName = string.Empty;
         [SerializeField] private int requestedWidth = 1280;
         [SerializeField] private int requestedHeight = 720;
-        [SerializeField, Tooltip("A câmera usa o valor mais próximo que suportar.")]
+        [SerializeField, Tooltip("A câmera usa o valor mais próximo que suportar. Mais FPS = menos atraso da própria câmera.")]
         private int requestedFps = 60;
         [SerializeField, Range(20f, 120f), Tooltip("Campo de visão horizontal da webcam (graus). Típico: 60–78. " +
                                                    "Só afeta a distância estimada, não a pontuação.")]
@@ -67,8 +73,9 @@ namespace Imitacoes.Webcam
         [SerializeField] private ModelAsset landmarkerFullModel;
         [SerializeField] private ModelAsset landmarkerLiteModel;
         [SerializeField] private ModelQuality quality = ModelQuality.Auto;
-        [SerializeField, Min(10f), Tooltip("Modo Auto: troca para o Lite se a inferência passar disso (ms, média).")]
-        private float autoLiteThresholdMs = 45f;
+        [SerializeField, Min(5f), Tooltip("Modo Auto: troca para o Lite se o PC entregar menos esqueletos por segundo " +
+                                          "que isso, por 3 s seguidos (com a câmera a 24+ fps).")]
+        private float autoLiteBelowSkeletonsPerSecond = 15f;
 
         [Header("Detecção")]
         [SerializeField, Range(0.1f, 0.99f)] private float detectionThreshold = 0.5f;
@@ -83,20 +90,31 @@ namespace Imitacoes.Webcam
         [SerializeField, Min(0.5f), Tooltip("Sem imagem nova por esse tempo (s) = câmera parou.")]
         private float stalledSeconds = 3f;
 
-        // ------------------------------------------------------------------ Estado público (UI de debug)
+        // ------------------------------------------------------------------ Estado público (F1)
 
         public override string SourceName => $"Webcam ({ShortDeviceName}, {ActiveModelName})";
 
         /// <summary>Imagem da câmera (para uma prévia na tela, se quiser).</summary>
         public WebCamTexture CameraTexture => webcam;
 
-        /// <summary>Tempo médio (ms) entre mandar a imagem para o modelo e ter o esqueleto.</summary>
-        public float InferenceMilliseconds { get; private set; }
+        /// <summary>Imagens por segundo que a câmera está entregando de fato.</summary>
+        public float CameraFps { get; private set; }
 
-        /// <summary>Esqueletos por segundo (média).</summary>
+        /// <summary>Esqueletos por segundo (com o jogador rastreado).</summary>
         public float TrackingFps { get; private set; }
 
+        /// <summary>Da imagem chegar na Unity até o esqueleto ser publicado (ms, média). Não inclui o atraso
+        /// interno da câmera (exposição + USB), que não dá para medir por software.</summary>
+        public float ImageToSkeletonMs { get; private set; }
+
+        /// <summary>Do envio para a GPU até o resultado voltar (ms, média).</summary>
+        public float GpuRoundTripMs { get; private set; }
+
         public string ActiveModelName { get; private set; } = "-";
+
+        public string DiagnosticsSummary =>
+            $"câmera {CameraFps:0} fps ({(webcam != null ? $"{webcam.width}x{webcam.height}" : "-")}) · {TrackingFps:0} esqueletos/s · " +
+            $"imagem→esqueleto {ImageToSkeletonMs:0} ms (GPU+leitura {GpuRoundTripMs:0} ms) · modelo {ActiveModelName}";
 
         // ------------------------------------------------------------------ Interno
 
@@ -107,18 +125,22 @@ namespace Imitacoes.Webcam
         private Vector2[] anchors;
         private readonly BlazePoseDecoder.Point[] points = new BlazePoseDecoder.Point[BlazePoseDecoder.LandmarkCount];
 
-        private bool newImage;
         private double lastImageTime;
         private float retryTimer;
 
         private bool tracking;
+        private bool detecting;
         private Vector2 roiCenter, roiScale;
         private uint trackingId = 1;
         private double lostSince = -1;
         private float smoothedDistance;
         private double lastBodyTime;
         private bool usingLite;
-        private int timedFrames;
+        private bool swapToLite;
+        private float slowTime;
+        private int dispatchSeq;
+        private int appliedSeq;
+        private double lastPublishTime;
 
         private string ShortDeviceName => string.IsNullOrEmpty(currentDevice) ? "nenhuma" : currentDevice;
 
@@ -191,17 +213,25 @@ namespace Imitacoes.Webcam
                 return;
             }
 
+            double now = Time.unscaledTimeAsDouble;
             if (webcam.didUpdateThisFrame)
             {
-                newImage = true;
-                lastImageTime = Time.unscaledTimeAsDouble;
+                if (lastImageTime > 0)
+                {
+                    float fps = 1f / Mathf.Max(0.001f, (float)(now - lastImageTime));
+                    CameraFps = CameraFps <= 0f ? fps : Mathf.Lerp(CameraFps, fps, 0.1f);
+                }
+                lastImageTime = now;
                 if (status != BodySourceStatus.Running && webcam.width > 16) SetStatus(BodySourceStatus.Running, string.Empty);
             }
-            else if (status == BodySourceStatus.Running && Time.unscaledTimeAsDouble - lastImageTime > stalledSeconds)
+            else if (status == BodySourceStatus.Running && now - lastImageTime > stalledSeconds)
             {
                 SetStatus(BodySourceStatus.SensorUnavailable, "A webcam parou de enviar imagens. Verifique o cabo ou se outro programa está usando a câmera.");
                 PublishEmpty();
             }
+
+            // Esqueletos/s cai para zero se nada chegar.
+            if (now - lastPublishTime > 0.5) TrackingFps = Mathf.Lerp(TrackingFps, 0f, 0.1f);
         }
 
         // ------------------------------------------------------------------ Câmera
@@ -231,8 +261,10 @@ namespace Imitacoes.Webcam
             currentDevice = device;
             webcam = new WebCamTexture(device, requestedWidth, requestedHeight, requestedFps) { name = "Webcam " + device };
             webcam.Play();
-            lastImageTime = Time.unscaledTimeAsDouble;
+            lastImageTime = 0;
+            CameraFps = 0f;
             tracking = false;
+            detecting = false;
             SetStatus(BodySourceStatus.Starting, "Abrindo a webcam...");
 
             cancellation = new CancellationTokenSource();
@@ -259,24 +291,57 @@ namespace Imitacoes.Webcam
             OpenCamera(next);
         }
 
-        // ------------------------------------------------------------------ Loop de rastreamento
+        // ------------------------------------------------------------------ Loop de despacho
 
+        /// <summary>
+        /// Uma volta por quadro: se chegou imagem nova e há vaga na GPU, manda para o modelo AGORA.
+        /// Cada envio roda em paralelo (<see cref="ProcessAsync"/>); os resultados voltam em ordem.
+        /// </summary>
         private async Awaitable RunAsync(CancellationToken token)
         {
             Pipeline pipeline = null;
             try
             {
                 usingLite = landmarkerFullModel == null || (quality == ModelQuality.Lite && landmarkerLiteModel != null);
-                pipeline = new Pipeline(detectorModel, usingLite ? landmarkerLiteModel : landmarkerFullModel, sampleShader);
+                pipeline = new Pipeline(detectorModel, usingLite ? landmarkerLiteModel : landmarkerFullModel, sampleShader, SlotCount);
                 ActiveModelName = usingLite ? "lite" : "full";
-                timedFrames = 0;
+                swapToLite = false;
+                slowTime = 0f;
+
+                bool pendingImage = false;
+                double pendingImageTime = 0;
 
                 while (true)
                 {
                     await Awaitable.NextFrameAsync(token);
-                    if (webcam == null || !webcam.isPlaying || webcam.width <= 16 || !newImage) continue;
-                    newImage = false;
-                    await TrackFrameAsync(pipeline, token);
+                    if (webcam == null || !webcam.isPlaying || webcam.width <= 16) continue;
+
+                    // Olha a câmera direto (não depende da ordem dos Updates): imagem nova sai neste quadro.
+                    if (webcam.didUpdateThisFrame)
+                    {
+                        pendingImage = true;
+                        pendingImageTime = Time.unscaledTimeAsDouble;
+                    }
+
+                    if (swapToLite && !pipeline.AnyBusy)
+                    {
+                        pipeline.ReplaceLandmarkers(landmarkerLiteModel);
+                        usingLite = true;
+                        swapToLite = false;
+                        ActiveModelName = "lite";
+                    }
+
+                    if (!pendingImage || swapToLite) continue;
+
+                    // Sem rastreamento: o detector precisa da GPU só para ele (não há região para os outros).
+                    bool needDetector = !tracking;
+                    if (needDetector && (detecting || pipeline.AnyBusy)) continue;
+
+                    Slot slot = pipeline.FreeSlot();
+                    if (slot == null) continue; // GPU cheia: a imagem mais nova espera o próximo quadro
+
+                    pendingImage = false;
+                    _ = ProcessAsync(pipeline, slot, needDetector, ++dispatchSeq, pendingImageTime, token);
                 }
             }
             catch (OperationCanceledException)
@@ -291,72 +356,107 @@ namespace Imitacoes.Webcam
             }
             finally
             {
-                pipeline?.Dispose();
+                if (pipeline != null)
+                {
+                    // Espera os frames que ainda estão na GPU antes de liberar a memória (no máx. ~1 s).
+                    for (int i = 0; i < 60 && pipeline.AnyBusy; i++) await Awaitable.NextFrameAsync();
+                    pipeline.Dispose();
+                }
             }
         }
 
-        private async Awaitable TrackFrameAsync(Pipeline pipeline, CancellationToken token)
+        /// <summary>Um frame: (detector) → landmarker → esqueleto. Vários podem estar em andamento.</summary>
+        private async Awaitable ProcessAsync(Pipeline pipeline, Slot slot, bool runDetector, int seq, double imageTime, CancellationToken token)
         {
-            int width = webcam.width, height = webcam.height;
-            bool flip = webcam.videoVerticallyMirrored;
-            double captureTime = Time.unscaledTimeAsDouble;
-            var clock = Stopwatch.StartNew();
-
-            // 1) Sem rastreamento: o detector procura a pessoa na imagem inteira.
-            if (!tracking)
+            slot.Busy = true;
+            if (runDetector) detecting = true;
+            try
             {
-                Affine2D toImage = BlazePoseDecoder.DetectorTransform(width, height);
-                pipeline.Sample(webcam, pipeline.DetectorInput, toImage, flip);
-                pipeline.Detector.Schedule(pipeline.DetectorInput);
+                int width = webcam.width, height = webcam.height;
+                bool flip = webcam.videoVerticallyMirrored;
+                var clock = Stopwatch.StartNew();
+                Vector2 center = roiCenter, scale = roiScale;
 
-                var boxesRead = (pipeline.Detector.PeekOutput("Identity") as Tensor<float>).ReadbackAndCloneAsync();
-                var scoresRead = (pipeline.Detector.PeekOutput("Identity_1") as Tensor<float>).ReadbackAndCloneAsync();
-                using Tensor<float> boxes = await boxesRead;
-                using Tensor<float> scores = await scoresRead;
+                // 1) Sem rastreamento: o detector procura a pessoa na imagem inteira.
+                if (runDetector)
+                {
+                    Affine2D toImage = BlazePoseDecoder.DetectorTransform(width, height);
+                    pipeline.Sample(webcam, pipeline.DetectorInput, toImage, flip);
+                    pipeline.Detector.Schedule(pipeline.DetectorInput);
+
+                    var boxesRead = (pipeline.Detector.PeekOutput("Identity") as Tensor<float>).ReadbackAndCloneAsync();
+                    var scoresRead = (pipeline.Detector.PeekOutput("Identity_1") as Tensor<float>).ReadbackAndCloneAsync();
+                    using Tensor<float> boxes = await boxesRead;
+                    using Tensor<float> scores = await scoresRead;
+                    token.ThrowIfCancellationRequested();
+
+                    if (!BlazePoseDecoder.DecodeDetection(i => scores[i], i => boxes[i], anchors, toImage, detectionThreshold,
+                            out center, out scale, out _))
+                    {
+                        if (seq > appliedSeq)
+                        {
+                            appliedSeq = seq;
+                            PublishEmpty();
+                        }
+                        return;
+                    }
+                }
+
+                // 2) Landmarker no recorte da pessoa (região do frame anterior, ou do detector).
+                Affine2D roi = BlazePoseDecoder.RoiTransform(center, scale, out float rotation);
+                pipeline.Sample(webcam, slot.Input, roi, flip);
+                slot.Landmarker.Schedule(slot.Input);
+
+                var landmarksRead = (slot.Landmarker.PeekOutput("Identity") as Tensor<float>).ReadbackAndCloneAsync();
+                var presenceRead = (slot.Landmarker.PeekOutput("Identity_1") as Tensor<float>).ReadbackAndCloneAsync();
+                var worldRead = (slot.Landmarker.PeekOutput("Identity_4") as Tensor<float>).ReadbackAndCloneAsync();
+                using Tensor<float> landmarks = await landmarksRead;
+                using Tensor<float> presence = await presenceRead;
+                using Tensor<float> world = await worldRead;
                 token.ThrowIfCancellationRequested();
 
-                if (!BlazePoseDecoder.DecodeDetection(i => scores[i], i => boxes[i], anchors, toImage, detectionThreshold,
-                        out roiCenter, out roiScale, out _))
+                // Um frame mais novo já chegou antes deste: descarta (nunca volta no tempo).
+                if (seq <= appliedSeq) return;
+                appliedSeq = seq;
+
+                clock.Stop();
+                GpuRoundTripMs = Smooth(GpuRoundTripMs, (float)clock.Elapsed.TotalMilliseconds);
+
+                if (presence[0] < presenceThreshold)
                 {
+                    tracking = false; // perdeu: o detector procura de novo
                     PublishEmpty();
                     return;
                 }
+
+                BlazePoseDecoder.DecodeLandmarks(i => landmarks[i], i => world[i], roi, rotation, width, height, points);
+
+                // Próximos frames: a região vem dos landmarks auxiliares (centro do corpo + ponto de escala).
+                tracking = true;
+                roiCenter = points[BlazePoseDecoder.AuxCenter].Image;
+                roiScale = points[BlazePoseDecoder.AuxScale].Image;
+
+                PublishBody(width, height, imageTime);
+                MeasureAndAdapt(imageTime);
             }
-
-            // 2) Landmarker no recorte da pessoa.
-            Affine2D roi = BlazePoseDecoder.RoiTransform(roiCenter, roiScale, out float rotation);
-            pipeline.Sample(webcam, pipeline.LandmarkerInput, roi, flip);
-            pipeline.Landmarker.Schedule(pipeline.LandmarkerInput);
-
-            var landmarksRead = (pipeline.Landmarker.PeekOutput("Identity") as Tensor<float>).ReadbackAndCloneAsync();
-            var presenceRead = (pipeline.Landmarker.PeekOutput("Identity_1") as Tensor<float>).ReadbackAndCloneAsync();
-            var worldRead = (pipeline.Landmarker.PeekOutput("Identity_4") as Tensor<float>).ReadbackAndCloneAsync();
-            using Tensor<float> landmarks = await landmarksRead;
-            using Tensor<float> presence = await presenceRead;
-            using Tensor<float> world = await worldRead;
-            token.ThrowIfCancellationRequested();
-
-            clock.Stop();
-            MeasureAndAdapt(pipeline, (float)clock.Elapsed.TotalMilliseconds);
-
-            if (presence[0] < presenceThreshold)
+            catch (OperationCanceledException)
             {
-                tracking = false; // perdeu: no próximo frame o detector procura de novo
-                PublishEmpty();
-                return;
+                // parada normal
             }
-
-            BlazePoseDecoder.DecodeLandmarks(i => landmarks[i], i => world[i], roi, rotation, width, height, points);
-
-            // Próximo frame: a região vem dos landmarks auxiliares (centro do corpo + ponto de escala).
-            tracking = true;
-            roiCenter = points[BlazePoseDecoder.AuxCenter].Image;
-            roiScale = points[BlazePoseDecoder.AuxScale].Image;
-
-            PublishBody(width, height, captureTime);
+            catch (Exception e)
+            {
+                Debug.LogException(e, this);
+                if (!token.IsCancellationRequested)
+                    SetStatus(BodySourceStatus.Error, "Falha no rastreamento pela webcam: " + e.Message);
+            }
+            finally
+            {
+                slot.Busy = false;
+                if (runDetector) detecting = false;
+            }
         }
 
-        private void PublishBody(int width, int height, double time)
+        private void PublishBody(int width, int height, double imageTime)
         {
             var settings = new BlazePoseDecoder.BodySettings
             {
@@ -367,23 +467,23 @@ namespace Imitacoes.Webcam
             };
 
             float distance = BlazePoseDecoder.EstimateDistance(points, width, settings);
-            float dt = (float)(time - lastBodyTime);
-            lastBodyTime = time;
-            if (distance <= 0f) distance = smoothedDistance > 0f ? smoothedDistance : 2.3f;
+            float dt = (float)(imageTime - lastBodyTime);
+            lastBodyTime = imageTime;
+            if (distance <= 0f) distance = smoothedDistance > 0f ? smoothedDistance : 3f;
             if (smoothedDistance <= 0f || dt > 0.5f || distanceSmoothing <= 0f) smoothedDistance = distance;
             else smoothedDistance = Mathf.Lerp(smoothedDistance, distance, 1f - Mathf.Exp(-dt / distanceSmoothing));
             float clamped = Mathf.Clamp(smoothedDistance, 0.8f, 4.0f);
 
-            if (lostSince >= 0 && time - lostSince > newPersonAfterSeconds) trackingId++;
+            if (lostSince >= 0 && imageTime - lostSince > newPersonAfterSeconds) trackingId++;
             lostSince = -1;
 
             BeginFrame();
             BodyFrame body = AcquireBody();
             body.IsTracked = true;
             body.TrackingId = trackingId;
-            body.Timestamp = time;
+            body.Timestamp = imageTime; // hora em que a IMAGEM chegou (espaçamento real entre amostras)
             BlazePoseDecoder.FillBody(points, clamped, width, height, settings, body);
-            PublishFrame(time);
+            PublishFrame(imageTime);
         }
 
         private void PublishEmpty()
@@ -394,33 +494,45 @@ namespace Imitacoes.Webcam
             PublishFrame(now);
         }
 
-        /// <summary>Média do tempo de inferência; no modo Auto troca para o modelo lite se o PC não acompanhar.</summary>
-        private void MeasureAndAdapt(Pipeline pipeline, float milliseconds)
+        /// <summary>Mede o ritmo e o atraso; no modo Auto troca para o lite se o PC não acompanhar.</summary>
+        private void MeasureAndAdapt(double imageTime)
         {
-            timedFrames++;
-            InferenceMilliseconds = timedFrames == 1 ? milliseconds : Mathf.Lerp(InferenceMilliseconds, milliseconds, 0.05f);
-
             double now = Time.unscaledTimeAsDouble;
-            float fps = lastFpsTime > 0 ? 1f / Mathf.Max(0.001f, (float)(now - lastFpsTime)) : 0f;
-            lastFpsTime = now;
-            TrackingFps = Mathf.Lerp(TrackingFps, fps, 0.1f);
+            ImageToSkeletonMs = Smooth(ImageToSkeletonMs, (float)(now - imageTime) * 1000f);
 
-            // Os primeiros frames incluem a compilação dos shaders: só decide depois de ~2 s.
-            if (quality != ModelQuality.Auto || usingLite || landmarkerLiteModel == null || timedFrames < 60) return;
-            if (InferenceMilliseconds <= autoLiteThresholdMs) return;
+            if (lastPublishTime > 0)
+            {
+                float rate = 1f / Mathf.Max(0.001f, (float)(now - lastPublishTime));
+                TrackingFps = TrackingFps <= 0f ? rate : Mathf.Lerp(TrackingFps, rate, 0.1f);
+            }
+            float sinceLast = (float)(now - lastPublishTime);
+            lastPublishTime = now;
 
-            Debug.Log($"[Imitações] Webcam: inferência média de {InferenceMilliseconds:0} ms; trocando para o modelo lite.", this);
-            pipeline.ReplaceLandmarker(landmarkerLiteModel);
-            usingLite = true;
-            ActiveModelName = "lite";
-            timedFrames = 0;
+            // Lite só quando o PC realmente não dá conta: ele treme ~3× mais (medido no modelo).
+            if (quality != ModelQuality.Auto || usingLite || landmarkerLiteModel == null) return;
+            bool cameraOk = CameraFps >= 24f;
+            if (cameraOk && TrackingFps < autoLiteBelowSkeletonsPerSecond && sinceLast < 0.5f) slowTime += sinceLast;
+            else slowTime = 0f;
+
+            if (slowTime < 3f) return;
+            Debug.Log($"[Imitações] Webcam: {TrackingFps:0} esqueletos/s com a câmera a {CameraFps:0} fps; trocando para o modelo lite.", this);
+            swapToLite = true;
+            slowTime = 0f;
         }
 
-        private double lastFpsTime;
+        private static float Smooth(float current, float sample) => current <= 0f ? sample : Mathf.Lerp(current, sample, 0.1f);
 
         // ------------------------------------------------------------------ Modelos na GPU
 
-        /// <summary>Workers + tensores de entrada + shader de recorte. Vive enquanto a câmera estiver aberta.</summary>
+        /// <summary>Um "lugar" na GPU: landmarker + tensor de entrada próprios (dois frames não disputam memória).</summary>
+        private sealed class Slot
+        {
+            public Worker Landmarker;
+            public Tensor<float> Input;
+            public bool Busy;
+        }
+
+        /// <summary>Detector + <see cref="Slot"/>s + shader de recorte. Vive enquanto a câmera estiver aberta.</summary>
         private sealed class Pipeline : IDisposable
         {
             private static readonly int SourceId = Shader.PropertyToID("_Source");
@@ -436,27 +548,52 @@ namespace Imitacoes.Webcam
 
             private readonly ComputeShader shader;
             private readonly int kernel;
+            private readonly Slot[] slots;
 
             public Worker Detector { get; }
-            public Worker Landmarker { get; private set; }
             public Tensor<float> DetectorInput { get; }
-            public Tensor<float> LandmarkerInput { get; }
 
-            public Pipeline(ModelAsset detector, ModelAsset landmarker, ComputeShader sampleShader)
+            public Pipeline(ModelAsset detector, ModelAsset landmarker, ComputeShader sampleShader, int slotCount)
             {
                 shader = sampleShader;
                 kernel = shader.FindKernel("Sample");
                 Detector = new Worker(ModelLoader.Load(detector), BackendType.GPUCompute);
-                Landmarker = new Worker(ModelLoader.Load(landmarker), BackendType.GPUCompute);
                 int d = BlazePoseDecoder.DetectorInputSize, l = BlazePoseDecoder.LandmarkerInputSize;
                 DetectorInput = new Tensor<float>(new TensorShape(1, d, d, 3));
-                LandmarkerInput = new Tensor<float>(new TensorShape(1, l, l, 3));
+
+                slots = new Slot[slotCount];
+                for (int i = 0; i < slotCount; i++)
+                    slots[i] = new Slot
+                    {
+                        // Um Model por worker: a documentação não garante que dá para compartilhar.
+                        Landmarker = new Worker(ModelLoader.Load(landmarker), BackendType.GPUCompute),
+                        Input = new Tensor<float>(new TensorShape(1, l, l, 3)),
+                    };
             }
 
-            public void ReplaceLandmarker(ModelAsset landmarker)
+            public bool AnyBusy
             {
-                Landmarker.Dispose();
-                Landmarker = new Worker(ModelLoader.Load(landmarker), BackendType.GPUCompute);
+                get
+                {
+                    foreach (Slot s in slots) if (s.Busy) return true;
+                    return false;
+                }
+            }
+
+            public Slot FreeSlot()
+            {
+                foreach (Slot s in slots) if (!s.Busy) return s;
+                return null;
+            }
+
+            /// <summary>Troca o modelo dos landmarkers. Só com nenhum frame em andamento.</summary>
+            public void ReplaceLandmarkers(ModelAsset landmarker)
+            {
+                foreach (Slot s in slots)
+                {
+                    s.Landmarker.Dispose();
+                    s.Landmarker = new Worker(ModelLoader.Load(landmarker), BackendType.GPUCompute);
+                }
             }
 
             /// <summary>Preenche <paramref name="target"/> (NHWC) com a imagem transformada por <paramref name="tensorToImage"/>.</summary>
@@ -481,9 +618,12 @@ namespace Imitacoes.Webcam
             public void Dispose()
             {
                 Detector?.Dispose();
-                Landmarker?.Dispose();
                 DetectorInput?.Dispose();
-                LandmarkerInput?.Dispose();
+                foreach (Slot s in slots)
+                {
+                    s.Landmarker?.Dispose();
+                    s.Input?.Dispose();
+                }
             }
         }
     }

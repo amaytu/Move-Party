@@ -35,18 +35,75 @@ namespace Imitacoes.Scoring
         public static readonly int[] MirrorBone = BuildMirrorTable();
 
         /// <summary>Extrai as features de uma sequência inteira (com passo de subamostragem).</summary>
-        public static List<PoseFeatures> FromFrames(IReadOnlyList<BodyFrame> frames, int step, float inferredWeight)
+        /// <param name="smoothingSigmaFrames">
+        /// Suavização temporal CENTRADA (janela gaussiana, em frames da gravação; 0 = desligada).
+        /// A nota é calculada depois da gravação, então dá para olhar para frente e para trás no tempo:
+        /// tira o tremor do sensor/modelo sem atrasar nada (um filtro em tempo real não consegue).
+        /// </param>
+        public static List<PoseFeatures> FromFrames(IReadOnlyList<BodyFrame> frames, int step, float inferredWeight,
+            float smoothingSigmaFrames = 0f)
         {
-            var result = new List<PoseFeatures>(frames.Count / Mathf.Max(1, step) + 1);
-            float? baselineY = null;
+            step = Mathf.Max(1, step);
+            bool smooth = smoothingSigmaFrames > 0.05f;
+            int extractStep = smooth ? 1 : step; // suavizando, extrai tudo e subamostra depois
 
-            for (int i = 0; i < frames.Count; i += Mathf.Max(1, step))
+            var all = new List<PoseFeatures>(frames.Count / extractStep + 1);
+            float? baselineY = null;
+            for (int i = 0; i < frames.Count; i += extractStep)
             {
                 var f = new PoseFeatures();
                 f.Extract(frames[i], inferredWeight, ref baselineY);
-                result.Add(f);
+                all.Add(f);
             }
+            if (!smooth) return all;
+
+            var result = new List<PoseFeatures>(all.Count / step + 1);
+            for (int i = 0; i < all.Count; i += step) result.Add(SmoothAt(all, i, smoothingSigmaFrames));
             return result;
+        }
+
+        /// <summary>Média gaussiana (pesada pela confiança) das direções em volta do frame <paramref name="center"/>.</summary>
+        private static PoseFeatures SmoothAt(List<PoseFeatures> all, int center, float sigma)
+        {
+            PoseFeatures c = all[center];
+            if (!c.Valid) return c;
+
+            int radius = Mathf.CeilToInt(2.5f * sigma);
+            float inv2s2 = 1f / (2f * sigma * sigma);
+            var r = new PoseFeatures { Valid = true };
+            float heightSum = 0f, yawSum = 0f, frameWeightSum = 0f;
+
+            for (int b = 0; b < BoneCount; b++)
+            {
+                if (c.Confidence[b] <= 0f) continue; // osso ausente no frame central continua ausente
+                Vector3 sum = Vector3.zero;
+                float confSum = 0f, wSum = 0f;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    int j = center + k;
+                    if (j < 0 || j >= all.Count || !all[j].Valid || all[j].Confidence[b] <= 0f) continue;
+                    float w = Mathf.Exp(-k * k * inv2s2);
+                    sum += all[j].Directions[b] * (w * all[j].Confidence[b]);
+                    confSum += w * all[j].Confidence[b];
+                    wSum += w;
+                }
+                if (sum.sqrMagnitude < 1e-8f) continue;
+                r.Directions[b] = sum.normalized;
+                r.Confidence[b] = confSum / wSum;
+            }
+
+            for (int k = -radius; k <= radius; k++)
+            {
+                int j = center + k;
+                if (j < 0 || j >= all.Count || !all[j].Valid) continue;
+                float w = Mathf.Exp(-k * k * inv2s2);
+                heightSum += all[j].RootHeight * w;
+                yawSum += (c.Yaw + Mathf.DeltaAngle(c.Yaw, all[j].Yaw)) * w;
+                frameWeightSum += w;
+            }
+            r.RootHeight = heightSum / frameWeightSum;
+            r.Yaw = yawSum / frameWeightSum;
+            return r;
         }
 
         private void Extract(BodyFrame frame, float inferredWeight, ref float? baselineY)

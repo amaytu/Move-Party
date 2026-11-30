@@ -26,6 +26,13 @@ namespace Imitacoes.Sources
     /// - Se ele sumir por mais de <see cref="lostGraceSeconds"/>, escolhe o corpo mais central e próximo
     ///   da distância ideal.
     /// - Corpos além de <see cref="maxDistance"/> são ignorados (plateia no fundo).
+    ///
+    /// Atraso mínimo (medido na simulação do pipeline, ver Docs/WEBCAM_DESEMPENHO.md):
+    /// - um esqueleto que chega no meio do quadro é aplicado no LateUpdate do MESMO quadro, antes do boneco
+    ///   ser desenhado (antes ficava para o quadro seguinte);
+    /// - <see cref="DisplayBody"/>: cópia para a TELA, levemente adiantada (<see cref="displayPredictionSeconds"/>)
+    ///   pela velocidade de cada joint. Só o boneco usa; gravação, pontuação e gestos usam o <see cref="ActiveBody"/>
+    ///   sem predição (a predição passa um pouco do ponto em paradas bruscas).
     /// </summary>
     [DefaultExecutionOrder(-50)] // depois das fontes (-100), antes dos consumidores
     public sealed class ActiveBodySelector : MonoBehaviour, IActiveBodyProvider
@@ -50,9 +57,23 @@ namespace Imitacoes.Sources
         [Header("Suavização")]
         [SerializeField] private bool smoothingEnabled = true;
         [SerializeField] private OneEuroParams smoothing = OneEuroParams.Default;
+        [SerializeField, Tooltip("Suavização com a webcam. β maior que o do Kinect: o mesmo tremor parado e menos atraso " +
+                                 "em movimento (simulação: 142 → 124 ms).")]
+        private OneEuroParams webcamSmoothing = new OneEuroParams(0.9f, 6f, 1f);
+
+        [Header("Tela (só o boneco)")]
+        [SerializeField, Range(0f, 0.1f), Tooltip("Quanto o boneco da tela é adiantado pela velocidade (s). " +
+                                                  "0,03 tira ~25 ms de atraso visível; mais que isso passa do ponto ao parar.")]
+        private float displayPredictionSeconds = 0.03f;
+        [SerializeField, Min(0.5f), Tooltip("Suavização da velocidade usada na predição (Hz).")]
+        private float predictionVelocityCutoff = 4f;
 
         private readonly BodyFrame activeBody = new BodyFrame();
+        private readonly BodyFrame displayBody = new BodyFrame();
         private readonly OneEuroFilterVector3[] filters = CreateFilters();
+        private readonly Vector3[] velocities = new Vector3[BodyFrame.JointCount];
+        private readonly Vector3[] previousFiltered = new Vector3[BodyFrame.JointCount];
+        private readonly bool[] hasPrevious = new bool[BodyFrame.JointCount];
 
         private bool hasActive;
         private bool activeMissing;
@@ -77,6 +98,12 @@ namespace Imitacoes.Sources
         public event Action<BodyFrame> ActiveBodyUpdated;
 
         // ------------------------------------------------------------------ Extras
+
+        /// <summary>
+        /// Jogador ativo para DESENHAR: igual ao <see cref="ActiveBody"/>, adiantado ~30 ms pela velocidade.
+        /// Atualizado no LateUpdate (desenhe no LateUpdate). Null quando não há jogador.
+        /// </summary>
+        public BodyFrame DisplayBody => hasActive ? displayBody : null;
 
         /// <summary>Fonte em uso neste momento (pode trocar no modo Auto).</summary>
         public IBodySource CurrentSource { get; private set; }
@@ -128,11 +155,7 @@ namespace Imitacoes.Sources
                 visibleCount = 0;
                 activeMissing = true;
             }
-            else if (source.FrameNumber != lastFrameNumber)
-            {
-                lastFrameNumber = source.FrameNumber;
-                ProcessFrame(source.Bodies);
-            }
+            else PollFrame(source);
 
             // Tolerância: o jogador some por alguns frames (ex.: braço cruzando o corpo) e volta.
             if (hasActive && activeMissing)
@@ -143,6 +166,40 @@ namespace Imitacoes.Sources
 
             bool stable = hasActive && !activeMissing && activeBody.GetTrackedRatio() >= minTrackedRatio;
             stableTime = stable ? stableTime + dt : 0f;
+        }
+
+        /// <summary>
+        /// Esqueletos da webcam chegam no meio do quadro (leitura assíncrona da GPU). Pegar aqui, antes de o
+        /// boneco ser desenhado (GameManager.LateUpdate), tira um quadro inteiro de atraso.
+        /// </summary>
+        private void LateUpdate()
+        {
+            IBodySource source = CurrentSource;
+            if (source != null && source.IsRunning) PollFrame(source);
+            UpdateDisplayBody();
+        }
+
+        private void PollFrame(IBodySource source)
+        {
+            if (source.FrameNumber == lastFrameNumber) return;
+            lastFrameNumber = source.FrameNumber;
+            ProcessFrame(source.Bodies);
+        }
+
+        /// <summary>Cópia para a tela, adiantada pela velocidade de cada joint (só o boneco usa).</summary>
+        private void UpdateDisplayBody()
+        {
+            if (!hasActive) return;
+            displayBody.CopyFrom(activeBody);
+            if (displayPredictionSeconds <= 0f || activeMissing) return;
+
+            for (int i = 0; i < BodyFrame.JointCount; i++)
+            {
+                JointData joint = displayBody.Joints[i];
+                if (!joint.IsUsable || !hasPrevious[i]) continue;
+                joint.Position += velocities[i] * displayPredictionSeconds;
+                displayBody.Joints[i] = joint;
+            }
         }
 
         private void ProcessFrame(IReadOnlyList<BodyFrame> bodies)
@@ -199,6 +256,8 @@ namespace Imitacoes.Sources
             lostTimer = 0f;
             stableTime = 0f;
             foreach (OneEuroFilterVector3 f in filters) f.Reset();
+            Array.Clear(hasPrevious, 0, hasPrevious.Length);
+            Array.Clear(velocities, 0, velocities.Length);
 
             ApplyBody(body);
             ActiveBodyChanged?.Invoke(activeBody);
@@ -225,7 +284,8 @@ namespace Imitacoes.Sources
             lastBodyTimestamp = source.Timestamp;
 
             activeBody.CopyFrom(source);
-            if (!smoothingEnabled) return;
+            OneEuroParams p = IsUsingWebcam ? webcamSmoothing : smoothing;
+            float velocityAlpha = 1f / (1f + 1f / (2f * Mathf.PI * predictionVelocityCutoff * dt));
 
             for (int i = 0; i < BodyFrame.JointCount; i++)
             {
@@ -235,10 +295,22 @@ namespace Imitacoes.Sources
                     // Joint sumiu: zera o filtro. Senão, quando ele volta, o filtro parte da posição
                     // antiga e o boneco "desliza" até o lugar certo.
                     filters[i].Reset();
+                    hasPrevious[i] = false;
+                    velocities[i] = Vector3.zero;
                     continue;
                 }
-                joint.Position = filters[i].Filter(joint.Position, dt, smoothing);
-                activeBody.Joints[i] = joint;
+
+                if (smoothingEnabled)
+                {
+                    joint.Position = filters[i].Filter(joint.Position, dt, p);
+                    activeBody.Joints[i] = joint;
+                }
+
+                // Velocidade do joint JÁ filtrado (suavizada), para a predição da tela.
+                if (hasPrevious[i])
+                    velocities[i] = Vector3.Lerp(velocities[i], (joint.Position - previousFiltered[i]) / dt, velocityAlpha);
+                previousFiltered[i] = joint.Position;
+                hasPrevious[i] = true;
             }
         }
 

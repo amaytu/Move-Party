@@ -277,7 +277,8 @@ $Unity = 'C:\Program Files\Unity\Hub\Editor\6000.3.14f1\Editor\Unity.exe'
 
 ### Passo `run-tests` — testes automáticos
 
-Valida o algoritmo de pontuação e as regras da partida (22 testes EditMode). O projeto **não** pode estar aberto em outra
+Valida o algoritmo de pontuação e as regras da partida (23 testes EditMode). Sem a Unity, o mesmo
+conjunto roda com `dotnet run` em `Tools/PipelineSim` (ver o README de lá). O projeto **não** pode estar aberto em outra
 janela da Unity.
 
 ```powershell
@@ -327,7 +328,7 @@ das pernas, sem sol ou espelho atrás. O Kinect deve ficar entre 0,6 e 1,8 m do 
 | Mouse (menus) | Mexer o mouse passa o cursor para ele; **clique** aciona o botão na hora. Parado por 4 s, a mão volta a controlar |
 | Teclado (menus) | **Enter** ou **Espaço** = "levantar a mão" (começar / confirmar) · **setas** ou **Tab** escolhem o botão, **Enter** aciona · **2/3/4** escolhem os jogadores · **S** liga as regras surpresa |
 | Pausa | Braços cruzados no peito por ~1 s · teclado: **Esc** ou **P**. Na escolha de jogadores, no "como jogar" e no placar final, **Esc** volta à tela inicial |
-| Webcam | **F3** troca de câmera (a escolha fica salva) |
+| Webcam | **F3** troca de câmera (a escolha fica salva) · **F1** mostra o desempenho (câmera, esqueletos/s, atraso) |
 | Sem sensor (simulado) | Mouse = mão direita; **Espaço** = as duas mãos para cima; **H** = sair do quadro |
 | Debug (Editor / versão de teste) | **Backspace** volta ao menu · **F1** mostra/esconde info · **F2** troca a fonte (Auto → Kinect → Webcam → Simulado) |
 
@@ -375,6 +376,25 @@ inclusive integradas) e uma webcam (720p é o ideal).
 **Gerar o .exe:** **Imitações ▸ Versão Final ▸ Gerar versão PC (webcam)** → `Builds/ImitacoesPC/`.
 Copie a pasta inteira; o PC de destino não precisa de Unity nem de SDK do Kinect.
 
+### Download pronto (GitHub Actions)
+
+A cada push na branch `pc-webcam`, o workflow `.github/workflows/build-pc.yml` roda os testes, gera o
+.exe do Windows e publica **`ImitacoesPC-windows.zip`** na aba **Releases** do repositório
+(release `pc-webcam-latest`). Também fica como artefato da execução, na aba **Actions**.
+
+Uma vez só, cadastre a licença da Unity (a Personal é gratuita) em
+**Settings ▸ Secrets and variables ▸ Actions ▸ New repository secret**:
+
+| Secret | Valor |
+|---|---|
+| `UNITY_EMAIL` | e-mail da sua conta Unity |
+| `UNITY_PASSWORD` | senha da conta Unity |
+| `UNITY_LICENSE` | conteúdo inteiro do arquivo de licença: abra a Unity Hub logado e copie `C:\ProgramData\Unity\Unity_lic.ulf` |
+
+Depois, em **Actions ▸ Versão PC (webcam) ▸ Run workflow** (ou faça um push). A primeira execução leva
+~30–60 min (baixa a imagem da Unity e importa o projeto); as seguintes usam cache. Se der erro de imagem da
+Unity não encontrada, rode de novo informando uma versão 6000.3.x próxima no campo *unityVersion*.
+
 **Como se posicionar:**
 
 - Fique a uns **3 metros** da câmera, de corpo inteiro (da cabeça aos pés). Uma webcam comum vê bem menos
@@ -388,10 +408,17 @@ Copie a pasta inteira; o PC de destino não precisa de Unity nem de SDK do Kinec
   (o jogo não espera a GPU).
 - O detector de pessoa só roda para **achar** o jogador; depois cada frame usa a região do frame anterior
   (um modelo por frame, como o MediaPipe).
-- Qualidade automática: começa no modelo **full**; se a média passar de 45 ms por frame, troca sozinho
-  para o **lite**. Dá para fixar em `Webcam ▸ Quality` no Inspector.
+- **2 frames na GPU ao mesmo tempo** (pipeline): a imagem nova vai para o modelo enquanto a anterior ainda volta.
+  Na simulação: 20 → **30 esqueletos/s** e atraso visível 196 → **100 ms** num PC bom.
+- O esqueleto é aplicado no mesmo quadro em que chega, e o boneco da tela é adiantado 30 ms pela velocidade
+  (só o desenho; a pontuação usa o esqueleto sem predição).
+- Qualidade automática: modelo **full**; só troca para o **lite** (3× mais tremor) se o PC entregar menos de
+  15 esqueletos/s. Dá para fixar em `Webcam ▸ Quality` no Inspector.
 - **Fiel ao movimento:** usa os pontos **3D** do BlazePose (em metros), não uma projeção 2D. A pontuação
-  compara direções dos ossos em 3D, como com o Kinect.
+  compara direções dos ossos em 3D, como com o Kinect, e suaviza o tremor do modelo **sem atraso** (a nota é
+  calculada depois da gravação).
+- **F1** mostra câmera, esqueletos/s e o atraso medido (também na versão final). Detalhes e números da
+  simulação: [Docs/WEBCAM_DESEMPENHO.md](Docs/WEBCAM_DESEMPENHO.md).
 
 **Ajustes** (componente `Webcam Body Source`, criado sozinho ao dar Play): câmera, resolução, FPS,
 campo de visão, limiares de detecção e qualidade do modelo.
