@@ -49,6 +49,7 @@ namespace Imitacoes.Game
     /// Responsabilidades transversais (valem em qualquer estado):
     /// - avisos: sensor desconectado, ninguém na frente, mais de uma pessoa, fora do quadro;
     /// - desenho do esqueleto ao vivo na cor do jogador da vez;
+    /// - mouse e teclado nos menus (GameSettings), inclusive na versão final;
     /// - teclas de debug (só no Editor/Development Build, se ativadas no GameSettings).
     /// </summary>
     [AddComponentMenu("Imitações/Game Manager")]
@@ -98,6 +99,7 @@ namespace Imitacoes.Game
         private Color liveColor = Color.white;
         private int lastPlayerCount = PlayerRoster.MinPlayers;
         private float fpsSmoothed = 60f;
+        private MenuKeyboardNavigator navigator;
 
         // ------------------------------------------------------------------ Contexto para os estados
 
@@ -112,6 +114,13 @@ namespace Imitacoes.Game
         public GameAudio Audio => gameAudio;
         public GameState CurrentState => machine != null ? machine.Current : GameState.TelaInicial;
         public bool ShortcutGesturesEnabled => settings.ShortcutGesturesEnabled;
+
+        /// <summary>Menus aceitam mouse e teclado (ou estamos no modo debug).</summary>
+        public bool KeysEnabled => settings.MouseAndKeyboardEnabled || settings.DebugKeysActive;
+
+        /// <summary>Junta a dica de gesto com a tecla equivalente (quando o teclado está ligado).</summary>
+        public string WithKeyHint(string gestureHint, string key = "Enter")
+            => KeysEnabled ? $"{gestureHint}  (ou aperte {key})" : gestureHint;
 
         public void GoTo(GameState state) => machine.ChangeState(state);
 
@@ -349,7 +358,9 @@ namespace Imitacoes.Game
             }
 
             GestureButton.DefaultHoldSeconds = settings.HoverSelectSeconds;
-            GestureButton.MouseClickEnabled = settings.DebugKeysActive;
+            GestureButton.MouseClickEnabled = KeysEnabled;
+            HandCursor.MouseAllowed = KeysEnabled;
+            if (KeysEnabled) navigator = gameObject.AddComponent<MenuKeyboardNavigator>();
             body.MinTrackedRatio = settings.MinTrackedRatio;
 
             // Versão final: esconde a seta do mouse (o jogo é todo por gestos).
@@ -431,6 +442,7 @@ namespace Imitacoes.Game
             machine.Tick(Time.deltaTime);
             UpdateAutoFraming();
             UpdateWarnings();
+            HandleMenuKeys();
             HandleDebugKeys();
             UpdateDebugOverlay();
         }
@@ -458,15 +470,59 @@ namespace Imitacoes.Game
             machine.CurrentHandler?.OnGesture(gesture);
         }
 
-        /// <summary>P (ou Esc na versão final) abre/fecha a pausa pelo teclado.</summary>
+        /// <summary>
+        /// P ou Esc abrem/fecham a pausa. Nas telas sem pausa (escolha de jogadores, como jogar, placar final),
+        /// Esc volta para a tela inicial.
+        /// </summary>
         private void HandlePauseKeys()
         {
             Keyboard kb = Keyboard.current;
             if (kb == null) return;
-            bool toggle = kb.pKey.wasPressedThisFrame || (!settings.DebugKeysActive && kb.escapeKey.wasPressedThisFrame);
+            bool esc = kb.escapeKey.wasPressedThisFrame;
+            bool toggle = kb.pKey.wasPressedThisFrame || esc;
             if (!toggle) return;
-            if (paused) ClosePause();
-            else OpenPause();
+
+            if (paused)
+            {
+                ClosePause();
+                return;
+            }
+
+            GameState s = CurrentState;
+            if (esc && KeysEnabled && (s == GameState.SelecaoJogadores || s == GameState.ComoJogar || s == GameState.PlacarFinal))
+            {
+                GoTo(GameState.TelaInicial);
+                return;
+            }
+            OpenPause();
+        }
+
+        /// <summary>
+        /// Teclado nos menus: Enter/Espaço = "levantar a mão" / confirmar nas telas sem botões
+        /// (nas telas com botões quem cuida é o <see cref="MenuKeyboardNavigator"/>); 2/3/4 e S na escolha de jogadores.
+        /// </summary>
+        private void HandleMenuKeys()
+        {
+            if (!KeysEnabled) return;
+            Keyboard kb = Keyboard.current;
+            if (kb == null) return;
+
+            // Sensor simulado: Espaço é "duas mãos para cima", não confirmar.
+            bool spaceConfirms = !body.IsUsingMock;
+            if (navigator != null) navigator.SpaceConfirms = spaceConfirms;
+
+            bool confirm = kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame
+                           || (spaceConfirms && kb.spaceKey.wasPressedThisFrame);
+            if (confirm && GestureButton.VisibleCount == 0 && MenuKeyboardNavigator.ConfirmConsumedFrame != Time.frameCount)
+                machine.CurrentHandler?.OnConfirm();
+
+            if (CurrentState == GameState.SelecaoJogadores)
+            {
+                if (kb.digit2Key.wasPressedThisFrame || kb.numpad2Key.wasPressedThisFrame) StartMatch(2);
+                else if (kb.digit3Key.wasPressedThisFrame || kb.numpad3Key.wasPressedThisFrame) StartMatch(3);
+                else if (kb.digit4Key.wasPressedThisFrame || kb.numpad4Key.wasPressedThisFrame) StartMatch(4);
+                else if (kb.sKey.wasPressedThisFrame) ToggleSurpriseMode();
+            }
         }
 
         /// <summary>
@@ -492,17 +548,24 @@ namespace Imitacoes.Game
         {
             IBodySource source = body.CurrentSource;
             if (source == null) return "Nenhuma fonte de movimento configurada";
-            if (source.Status == BodySourceStatus.Error) return "Kinect indisponível: " + source.StatusMessage;
+            bool webcam = body.IsUsingWebcam;
+            if (source.Status == BodySourceStatus.Error)
+                return (webcam ? "Webcam indisponível: " : "Kinect indisponível: ") + source.StatusMessage;
             if (source.Status == BodySourceStatus.SensorUnavailable)
-                return string.IsNullOrEmpty(source.StatusMessage) ? "Kinect desconectado - verifique o cabo USB e a fonte" : source.StatusMessage;
+                return !string.IsNullOrEmpty(source.StatusMessage) ? source.StatusMessage
+                    : webcam ? "Webcam desconectada" : "Kinect desconectado - verifique o cabo USB e a fonte";
+            if (source.Status == BodySourceStatus.Starting) return webcam ? "Ligando a webcam..." : null;
 
             GameStateBase state = machine.CurrentHandler;
             if (state == null || !state.RequiresPlayer) return null;
 
             if (recorder.IsPaused) return "Você saiu do campo de visão! Gravação pausada.";
             if (recorder.IsRecording && recorder.IsPlayerOutOfView) return "Você saiu do campo de visão!";
-            if (!body.HasActiveBody) return "Nenhum jogador detectado - fique de frente para o sensor";
+            if (!body.HasActiveBody)
+                return webcam ? "Nenhum jogador detectado - fique de frente para a câmera, de corpo inteiro"
+                              : "Nenhum jogador detectado - fique de frente para o sensor";
             if (body.VisibleBodyCount > 1) return "Só o jogador da vez deve ficar na frente do sensor";
+            if (body.ActiveBody == null) return null;
 
             ClippedEdges edges = body.ActiveBody.ClippedEdges;
             if ((edges & (ClippedEdges.Left | ClippedEdges.Right)) != 0) return "Vá um pouco mais para o centro";
@@ -518,21 +581,18 @@ namespace Imitacoes.Game
             Keyboard kb = Keyboard.current;
             if (kb == null) return;
 
-            if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) machine.CurrentHandler?.OnConfirm();
-            if (kb.escapeKey.wasPressedThisFrame) GoTo(GameState.TelaInicial);
+            // Enter, Espaço e 2/3/4/S ficam em HandleMenuKeys (valem também fora do debug).
+            if (kb.backspaceKey.wasPressedThisFrame) GoTo(GameState.TelaInicial);
             if (kb.f1Key.wasPressedThisFrame) showDebugOverlay = !showDebugOverlay;
             if (kb.f2Key.wasPressedThisFrame)
             {
-                body.Mode = body.Mode == BodySourceMode.Auto ? BodySourceMode.Kinect
-                    : body.Mode == BodySourceMode.Kinect ? BodySourceMode.Mock : BodySourceMode.Auto;
-            }
-
-            if (CurrentState == GameState.SelecaoJogadores)
-            {
-                if (kb.digit2Key.wasPressedThisFrame || kb.numpad2Key.wasPressedThisFrame) StartMatch(2);
-                else if (kb.digit3Key.wasPressedThisFrame || kb.numpad3Key.wasPressedThisFrame) StartMatch(3);
-                else if (kb.digit4Key.wasPressedThisFrame || kb.numpad4Key.wasPressedThisFrame) StartMatch(4);
-                else if (kb.sKey.wasPressedThisFrame) ToggleSurpriseMode();
+                body.Mode = body.Mode switch
+                {
+                    BodySourceMode.Auto => BodySourceMode.Kinect,
+                    BodySourceMode.Kinect => BodySourceMode.Webcam,
+                    BodySourceMode.Webcam => BodySourceMode.Mock,
+                    _ => BodySourceMode.Auto,
+                };
             }
         }
 
@@ -551,7 +611,8 @@ namespace Imitacoes.Game
                 $"Estado: {CurrentState}\n" +
                 $"Fonte: {sourceInfo}  |  modo {body.Mode}\n" +
                 $"Corpos: {body.VisibleBodyCount}  |  estável {body.StableTrackingTime:0.0}s  |  {fpsSmoothed:0} fps\n" +
-                "Enter = confirmar  Esc = menu  P = pausa  F1 = info  F2 = fonte  (mock: Espaço = mãos pra cima, H = sair)");
+                "Enter = confirmar  Esc/P = pausa  Backspace = menu  F1 = info  F2 = fonte  F3 = trocar webcam  " +
+                "(mock: Espaço = mãos pra cima, H = sair)");
         }
 
         private bool ValidateReferences()

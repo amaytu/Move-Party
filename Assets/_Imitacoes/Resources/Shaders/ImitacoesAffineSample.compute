@@ -1,0 +1,48 @@
+// Recorta, gira e redimensiona a imagem da webcam direto no tensor de entrada do modelo (NHWC, RGB 0..1).
+// Tudo na GPU: a imagem nunca volta para a CPU.
+//
+// _Affine0/_Affine1 = linhas da matriz afim que leva (x, y) do TENSOR para (x, y) da IMAGEM,
+// em pixels com y para BAIXO (convenção do MediaPipe). Pixels fora da imagem viram preto.
+
+#pragma kernel Sample
+
+Texture2D<float4> _Source;
+SamplerState LinearClampSampler;
+RWStructuredBuffer<float> _Output;
+
+uint _OutWidth;
+uint _OutHeight;
+float _SrcWidth;
+float _SrcHeight;
+float4 _Affine0;   // (a, b, c, 0): x' = a·x + b·y + c
+float4 _Affine1;   // (d, e, f, 0): y' = d·x + e·y + f
+int _FlipV;        // 1 = a câmera já entrega a imagem de cabeça para baixo
+int _ToSrgb;       // 1 = projeto em espaço Linear: volta para sRGB (o modelo foi treinado com sRGB)
+
+[numthreads(8, 8, 1)]
+void Sample(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _OutWidth || id.y >= _OutHeight) return;
+
+    float3 p = float3(id.x + 0.5, id.y + 0.5, 1.0);
+    float px = dot(_Affine0.xyz, p);
+    float py = dot(_Affine1.xyz, p);
+
+    float2 uv = float2(px / _SrcWidth, py / _SrcHeight);
+    if (_FlipV == 0) uv.y = 1.0 - uv.y; // textura da Unity tem origem embaixo
+
+    bool inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
+    float3 c = inside ? _Source.SampleLevel(LinearClampSampler, uv, 0).rgb : float3(0, 0, 0);
+
+    if (_ToSrgb == 1)
+    {
+        float3 lo = 12.92 * c;
+        float3 hi = 1.055 * pow(abs(c), 1.0 / 2.4) - 0.055;
+        c = lerp(lo, hi, step(0.0031308, c));
+    }
+
+    uint o = (id.y * _OutWidth + id.x) * 3;
+    _Output[o + 0] = c.r;
+    _Output[o + 1] = c.g;
+    _Output[o + 2] = c.b;
+}

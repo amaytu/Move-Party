@@ -53,3 +53,7 @@ crashlytics-build.properties
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Modelos de pose da webcam (baixados pelo editor: Imitações ▸ Webcam ▸ Baixar modelos)
+/[Aa]ssets/_Imitacoes/Resources/Models/
+/[Aa]ssets/_Imitacoes/Resources/Models.meta

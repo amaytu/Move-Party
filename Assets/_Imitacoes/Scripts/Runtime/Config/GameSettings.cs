@@ -69,6 +69,11 @@ namespace Imitacoes.Config
         [SerializeField, Min(0.1f), Tooltip("Tempo segurando o gesto de atalho para disparar.")]
         private float shortcutGestureHoldSeconds = 1f;
 
+        [Header("Mouse e teclado")]
+        [SerializeField, Tooltip("Menus também por mouse (clique) e teclado (setas, Enter, Esc, 2/3/4). " +
+                                 "Vale também na versão final. Desligue para um jogo só por gestos.")]
+        private bool mouseAndKeyboardEnabled = true;
+
         [Header("Pontuação do Mestre")]
         [SerializeField] private MasterScoringRule masterScoringRule = MasterScoringRule.SumOfImitators;
         [SerializeField, Range(0f, 2f), Tooltip("0,1 = o Mestre ganha 10% dos pontos de cada imitador.")]
@@ -96,6 +101,9 @@ namespace Imitacoes.Config
         public float HoverSelectSeconds => hoverSelectSeconds;
         public bool ShortcutGesturesEnabled => shortcutGesturesEnabled;
         public float ShortcutGestureHoldSeconds => shortcutGestureHoldSeconds;
+
+        /// <summary>Menus por mouse e teclado (além dos gestos).</summary>
+        public bool MouseAndKeyboardEnabled => mouseAndKeyboardEnabled;
 
         public MasterScoringRule MasterScoringRule => masterScoringRule;
         public float MasterScoreMultiplier => masterScoreMultiplier;

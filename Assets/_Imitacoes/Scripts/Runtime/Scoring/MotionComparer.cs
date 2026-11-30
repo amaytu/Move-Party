@@ -11,7 +11,8 @@ namespace Imitacoes.Scoring
         /// <summary>Nota de 0 a 100.</summary>
         public readonly float Score;
 
-        /// <summary>Distância média por passo do caminho do DTW (0 = idêntico, 1 = oposto).</summary>
+        /// <summary>Distância média por passo do caminho do DTW, só nos frames em que o Mestre aparece
+        /// (0 = idêntico, 1 = oposto).</summary>
         public readonly float AverageDistance;
 
         /// <summary>A melhor correspondência foi como espelho (lados trocados).</summary>
@@ -112,6 +113,9 @@ namespace Imitacoes.Scoring
             List<PoseFeatures> refFeatures = PoseFeatures.FromFrames(reference.Frames, frameStep, inferredJointWeight);
             List<PoseFeatures> attFeatures = PoseFeatures.FromFrames(attempt.Frames, frameStep, inferredJointWeight);
 
+            // Mestre que não aparece em nenhum frame: não há o que imitar.
+            if (FractionValid(refFeatures) <= 0f) return new ComparisonResult(0f, 1f, false, FractionValid(attFeatures));
+
             float trackedFraction = FractionValid(attFeatures);
             if (trackedFraction <= 0f) return new ComparisonResult(0f, 1f, false, 0f);
 
@@ -173,7 +177,12 @@ namespace Imitacoes.Scoring
                 int jEnd = Mathf.Min(m, i + band);
                 for (int j = jStart; j <= jEnd; j++)
                 {
-                    float d = FrameDistance(a[i - 1], b[j - 1], mirrored);
+                    // Frames sem o Mestre ficam na linha do tempo (a janela do DTW continua valendo),
+                    // mas não entram na média: antes valiam distância 0 e davam "pontos de graça".
+                    // (Remover esses frames também não serve: a sequência encurta e o DTW "empilha"
+                    // o imitador no instante mais fácil do Mestre.)
+                    bool counted = a[i - 1].Valid;
+                    float d = counted ? FrameDistance(a[i - 1], b[j - 1], mirrored) : 0f;
 
                     // Diagonal primeiro: em empate, preferir avançar nas duas sequências.
                     float best = cost[i - 1, j - 1];
@@ -182,7 +191,7 @@ namespace Imitacoes.Scoring
                     if (cost[i, j - 1] < best) { best = cost[i, j - 1]; bestSteps = steps[i, j - 1]; }
 
                     cost[i, j] = best + d;
-                    steps[i, j] = bestSteps + 1;
+                    steps[i, j] = bestSteps + (counted ? 1 : 0);
                 }
             }
 
@@ -191,7 +200,7 @@ namespace Imitacoes.Scoring
 
         private float FrameDistance(PoseFeatures reference, PoseFeatures attempt, bool mirrored)
         {
-            if (!reference.Valid) return 0f; // o Mestre saiu do quadro: não culpar o imitador
+            if (!reference.Valid) return 0f; // o Dtw não conta esses frames na média
             if (!attempt.Valid) return missingFrameDistance;
 
             IReadOnlyList<Bone> bones = SkeletonDefinition.Bones;

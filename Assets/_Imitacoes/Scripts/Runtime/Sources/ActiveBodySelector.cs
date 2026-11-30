@@ -9,10 +9,12 @@ namespace Imitacoes.Sources
     /// <summary>Qual fonte de corpos o jogo usa.</summary>
     public enum BodySourceMode
     {
-        /// <summary>Kinect se ele estiver funcionando (ou já tiver funcionado nesta sessão); senão, mock.</summary>
+        /// <summary>Kinect se ele estiver funcionando (ou já tiver funcionado nesta sessão); senão webcam; senão mock.</summary>
         Auto,
         Kinect,
-        Mock
+        Mock,
+        /// <summary>Webcam + modelo de pose (versão PC).</summary>
+        Webcam
     }
 
     /// <summary>
@@ -31,6 +33,8 @@ namespace Imitacoes.Sources
         [Header("Fontes")]
         [SerializeField] private BodySourceBehaviour kinectSource;
         [SerializeField] private BodySourceBehaviour mockSource;
+        [SerializeField, Tooltip("Webcam + modelo de pose. Se vazio, é criada sozinha ao dar Play (Imitacoes.Webcam).")]
+        private BodySourceBehaviour webcamSource;
         [SerializeField] private BodySourceMode mode = BodySourceMode.Auto;
 
         [Header("Seleção do jogador")]
@@ -59,6 +63,7 @@ namespace Imitacoes.Sources
         private int lastFrameNumber = -1;
         private double lastBodyTimestamp;
         private bool kinectEverRan;
+        private bool webcamEverRan;
 
         // ------------------------------------------------------------------ IActiveBodyProvider
 
@@ -81,6 +86,16 @@ namespace Imitacoes.Sources
 
         /// <summary>A fonte em uso é o mock (o cursor pode seguir o mouse).</summary>
         public bool IsUsingMock => CurrentSource != null && ReferenceEquals(CurrentSource, mockSource);
+
+        /// <summary>Fonte da webcam (ligada/desligada pelo seletor conforme a fonte escolhida).</summary>
+        public BodySourceBehaviour WebcamSource
+        {
+            get => webcamSource;
+            set => webcamSource = value;
+        }
+
+        /// <summary>A fonte em uso é a webcam.</summary>
+        public bool IsUsingWebcam => CurrentSource != null && ReferenceEquals(CurrentSource, webcamSource);
 
         public BodySourceMode Mode
         {
@@ -215,7 +230,13 @@ namespace Imitacoes.Sources
             for (int i = 0; i < BodyFrame.JointCount; i++)
             {
                 JointData joint = activeBody.Joints[i];
-                if (!joint.IsUsable) continue;
+                if (!joint.IsUsable)
+                {
+                    // Joint sumiu: zera o filtro. Senão, quando ele volta, o filtro parte da posição
+                    // antiga e o boneco "desliza" até o lugar certo.
+                    filters[i].Reset();
+                    continue;
+                }
                 joint.Position = filters[i].Filter(joint.Position, dt, smoothing);
                 activeBody.Joints[i] = joint;
             }
@@ -224,19 +245,49 @@ namespace Imitacoes.Sources
         private IBodySource ResolveSource()
         {
             if (kinectSource != null && kinectSource.IsRunning) kinectEverRan = true;
+            if (webcamSource != null && webcamSource.IsRunning) webcamEverRan = true;
 
+            BodySourceBehaviour chosen;
             switch (mode)
             {
-                case BodySourceMode.Kinect:
-                    return kinectSource;
-                case BodySourceMode.Mock:
-                    return mockSource;
-                default:
-                    // Se o Kinect já funcionou nesta sessão, continua nele mesmo desconectado
-                    // (a UI mostra o aviso) — trocar para o mock no meio da partida seria confuso.
-                    if (kinectSource != null && (kinectSource.IsRunning || kinectEverRan)) return kinectSource;
-                    return mockSource != null ? mockSource : kinectSource;
+                case BodySourceMode.Kinect: chosen = kinectSource; break;
+                case BodySourceMode.Mock: chosen = mockSource; break;
+                case BodySourceMode.Webcam: chosen = webcamSource; break;
+                default: chosen = ResolveAuto(); break;
             }
+
+            // A webcam só roda o modelo quando é a fonte escolhida (economiza GPU com o Kinect ligado).
+            if (webcamSource != null)
+            {
+                bool wanted = ReferenceEquals(chosen, webcamSource);
+                BodySourceStatus st = webcamSource.Status;
+                if (wanted && (st == BodySourceStatus.NotStarted || st == BodySourceStatus.Stopped)) webcamSource.StartSource();
+                else if (!wanted && mode != BodySourceMode.Auto && st != BodySourceStatus.NotStarted && st != BodySourceStatus.Stopped)
+                    webcamSource.StopSource();
+                else if (!wanted && kinectEverRan && webcamSource.IsRunning) webcamSource.StopSource();
+            }
+
+            return chosen;
+        }
+
+        private BodySourceBehaviour ResolveAuto()
+        {
+            // Se o Kinect já funcionou nesta sessão, continua nele mesmo desconectado
+            // (a UI mostra o aviso) — trocar de fonte no meio da partida seria confuso.
+            if (kinectSource != null && (kinectSource.IsRunning || kinectEverRan)) return kinectSource;
+
+            if (webcamSource != null)
+            {
+                BodySourceStatus st = webcamSource.Status;
+                // Ainda não tentou (ou foi parada pela tecla F2): tenta (o StartSource acontece em ResolveSource).
+                if (st == BodySourceStatus.NotStarted || st == BodySourceStatus.Stopped) return webcamSource;
+                // Funcionando, abrindo, ou já funcionou (câmera desconectada: mostra o aviso em vez de trocar).
+                if (st == BodySourceStatus.Running || st == BodySourceStatus.Starting || webcamEverRan) return webcamSource;
+                // Sem câmera / sem modelos e nunca funcionou: cai para o mock (desenvolvimento sem câmera).
+            }
+
+            if (mockSource != null) return mockSource;
+            return kinectSource != null ? kinectSource : webcamSource;
         }
 
         private static OneEuroFilterVector3[] CreateFilters()

@@ -3,8 +3,9 @@
 > **Este projeto usa o Kinect v1 (Xbox 360) — veja a Parte B.** A Parte A fica como referência caso troquem para o v2.
 > O `ProjectSetup` (menu **Imitações**) liga o símbolo `KINECT_V1` automaticamente quando encontra `C:\Windows\System32\Kinect10.dll`.
 
-> Resumo: o Kinect é opcional para compilar. Sem ele, o projeto roda com o `MockBodySource`.
-> O código do sensor só compila quando o símbolo `KINECT_V2` estiver definido.
+> Resumo: o Kinect é opcional para compilar. Sem ele, o projeto roda com a webcam (branch `pc-webcam`)
+> ou com o `MockBodySource`. O código do Kinect v1 só compila com o símbolo `KINECT_V1`
+> (o `KINECT_V2` da Parte A é só para o caso de migrarem para o v2).
 
 ---
 

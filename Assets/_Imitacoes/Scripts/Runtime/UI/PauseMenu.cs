@@ -41,7 +41,7 @@ namespace Imitacoes.UI
 
             TMP_Text title = UIFactory.Text("Título", transform, "Jogo pausado", 110f, Palette.TextMain, style: FontStyles.Normal);
             title.rectTransform.Place(new Vector2(0.5f, 0.8f), new Vector2(1400f, 150f));
-            subtitle = UIFactory.Text("Subtítulo", transform, "Pare a mão sobre uma opção", 46f, Palette.TextSoft, style: FontStyles.Normal);
+            subtitle = UIFactory.Text("Subtítulo", transform, "Pare a mão sobre uma opção, clique, ou use as setas e Enter", 46f, Palette.TextSoft, style: FontStyles.Normal);
             subtitle.rectTransform.Place(new Vector2(0.5f, 0.69f), new Vector2(1400f, 80f));
 
             resumeButton = GameUI.CreateButton("Continuar", transform, new Vector2(0.5f, 0.53f), new Vector2(720f, 140f), 70f, "Continuar", 64f, circle);

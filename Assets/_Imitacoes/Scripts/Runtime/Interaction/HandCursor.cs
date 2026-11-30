@@ -9,7 +9,7 @@ namespace Imitacoes.Interaction
 {
     public enum CursorInputMode
     {
-        /// <summary>Mouse quando a fonte é o mock; mão quando é o Kinect.</summary>
+        /// <summary>Mouse quando a fonte é o mock ou quando o mouse foi mexido há pouco; senão, a mão.</summary>
         Auto,
         Hand,
         Mouse
@@ -44,6 +44,9 @@ namespace Imitacoes.Interaction
         /// <summary>Cursor ativo na cena (os <see cref="GestureButton"/> consultam este).</summary>
         public static HandCursor Current { get; private set; }
 
+        /// <summary>O mouse pode assumir o cursor no modo Auto (GameSettings: mouse e teclado).</summary>
+        public static bool MouseAllowed = true;
+
         [SerializeField] private ActiveBodySelector bodyProvider;
 
         [Header("Visual")]
@@ -54,6 +57,9 @@ namespace Imitacoes.Interaction
 
         [Header("Entrada")]
         [SerializeField] private CursorInputMode inputMode = CursorInputMode.Auto;
+        [SerializeField, Min(0.5f), Tooltip("Modo Auto: depois de mexer o mouse, ele controla o cursor por este tempo (s) " +
+                                            "sem movimento; depois a mão volta a controlar.")]
+        private float mouseIdleSeconds = 4f;
 
         [Header("Zona de interação (metros)")]
         [SerializeField, Tooltip("Largura × altura da zona física mapeada para a tela.")]
@@ -80,6 +86,9 @@ namespace Imitacoes.Interaction
         public bool IsActive { get; private set; }
         public CursorHand Hand { get; private set; } = CursorHand.Right;
 
+        /// <summary>O cursor está seguindo o mouse neste frame (os botões acionam no clique).</summary>
+        public bool IsMouse { get; private set; }
+
         public CursorInputMode InputMode
         {
             get => inputMode;
@@ -97,6 +106,7 @@ namespace Imitacoes.Interaction
         private CursorHand anchorHand;
         private float handLoweredTime;
         private ulong lastBodyId;
+        private float lastMouseActivity = float.NegativeInfinity;
 
         // ------------------------------------------------------------------ API
 
@@ -135,7 +145,9 @@ namespace Imitacoes.Interaction
             float dt = Time.unscaledDeltaTime;
             bool active;
 
-            if (UseMouse())
+            TrackMouseActivity();
+            IsMouse = UseMouse();
+            if (IsMouse)
             {
                 // Mouse: sem filtro (já é preciso).
                 active = TryGetMouse(out Vector2 mouse);
@@ -189,8 +201,19 @@ namespace Imitacoes.Interaction
             {
                 case CursorInputMode.Mouse: return true;
                 case CursorInputMode.Hand: return false;
-                default: return bodyProvider != null && bodyProvider.IsUsingMock;
+                default:
+                    if (bodyProvider != null && bodyProvider.IsUsingMock) return true;
+                    return MouseAllowed && Time.unscaledTime - lastMouseActivity < mouseIdleSeconds;
             }
+        }
+
+        /// <summary>Mexer ou clicar o mouse = alguém no computador quer usar o mouse.</summary>
+        private void TrackMouseActivity()
+        {
+            Mouse mouse = Mouse.current;
+            if (mouse == null) return;
+            bool moved = mouse.delta.ReadValue().sqrMagnitude > 4f; // > 2 px: ignora tremidas da mesa
+            if (moved || mouse.leftButton.wasPressedThisFrame) lastMouseActivity = Time.unscaledTime;
         }
 
         private static bool TryGetMouse(out Vector2 position)

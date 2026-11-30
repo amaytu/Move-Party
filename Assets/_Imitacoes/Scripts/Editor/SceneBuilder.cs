@@ -37,8 +37,9 @@ namespace Imitacoes.EditorTools
     ///   Boneco Clipe        Avatar3DView (replay e fantasma)
     /// [Sistemas]
     ///   Kinect v1           KinectBodySource (se KINECT_V1 estiver ativo)
+    ///   Webcam              WebcamBodySource (webcam + modelo de pose; versão PC)
     ///   Mock                MockBodySource
-    ///   Jogador Ativo       ActiveBodySelector  → Kinect v1, Mock
+    ///   Jogador Ativo       ActiveBodySelector  → Kinect v1, Webcam, Mock
     ///   Gestos              GestureDetector     → Jogador Ativo
     ///   Gravador            MotionRecorder      → Jogador Ativo
     ///   Comparador          MotionComparer
@@ -162,9 +163,15 @@ namespace Imitacoes.EditorTools
                 Debug.LogWarning("[Imitações] KinectBodySource não compilado (símbolo KINECT_V1 inativo): a cena usará só o mock.");
             }
 
+            BodySourceBehaviour webcam = null;
+            Type webcamType = TypeCache.GetTypesDerivedFrom<BodySourceBehaviour>()
+                .FirstOrDefault(t => t.FullName == "Imitacoes.Webcam.WebcamBodySource");
+            if (webcamType != null) webcam = (BodySourceBehaviour)Child(systems, "Webcam").AddComponent(webcamType);
+
             var mock = Child(systems, "Mock").AddComponent<MockBodySource>();
             var selector = Child(systems, "Jogador Ativo").AddComponent<ActiveBodySelector>();
             Set(selector, "kinectSource", kinect);
+            Set(selector, "webcamSource", webcam);
             Set(selector, "mockSource", mock);
 
             var gestures = Child(systems, "Gestos").AddComponent<GestureDetector>();

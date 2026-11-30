@@ -56,7 +56,7 @@ namespace Imitacoes.Game
         private readonly Dictionary<int, float> totals = new Dictionary<int, float>();
         private readonly Dictionary<int, float> roundScores = new Dictionary<int, float>();
         private ThemeDeck deck;
-        private readonly Random rng = new Random();
+        private Random rng = new Random();
         private readonly Queue<string> ruleDeck = new Queue<string>();
         private readonly List<ImitationRecord> records = new List<ImitationRecord>();
 
@@ -125,7 +125,9 @@ namespace Imitacoes.Game
             totals.Clear();
             foreach (PlayerConfig p in players) totals[p.PlayerNumber] = 0f;
 
+            // Mesma semente para temas e regras: partida reproduzível nos testes.
             deck = new ThemeDeck(themes, seed.HasValue ? new Random(seed.Value) : new Random());
+            rng = seed.HasValue ? new Random(seed.Value + 1) : new Random();
             RoundIndex = 0;
             records.Clear();
             ruleDeck.Clear();

@@ -12,8 +12,10 @@ O Mestre ganha 10% da nota de cada imitador.
 | Driver | Kinect for Windows SDK **1.8** |
 | Sistema | Windows 10 ou 11, 64 bits |
 
-> Sem Kinect o jogo também roda: ele usa um **sensor simulado** controlado pelo mouse (veja
-> [Controles](#controles)).
+> **Sem Kinect?** Na branch `pc-webcam` o jogo roda em qualquer PC com **webcam**: um modelo de
+> aprendizado de máquina (BlazePose) estima o esqueleto 3D a partir da imagem. Veja
+> [Versão PC (webcam)](#versão-pc-webcam). Sem câmera nenhuma, ele usa um **sensor simulado**
+> controlado pelo mouse (veja [Controles](#controles)).
 
 ---
 
@@ -24,6 +26,7 @@ O Mestre ganha 10% da nota de cada imitador.
 3. [Como jogar](#como-jogar)
 4. [Controles](#controles)
 5. [Versão final (.exe)](#versão-final-exe)
+   - [Versão PC (webcam)](#versão-pc-webcam)
 6. [Solução de problemas do Kinect](#solução-de-problemas-do-kinect)
 7. [Estrutura do projeto](#estrutura-do-projeto)
 8. [Algoritmo de pontuação](#algoritmo-de-pontuação)
@@ -274,7 +277,7 @@ $Unity = 'C:\Program Files\Unity\Hub\Editor\6000.3.14f1\Editor\Unity.exe'
 
 ### Passo `run-tests` — testes automáticos
 
-Valida o algoritmo de pontuação (8 testes EditMode). O projeto **não** pode estar aberto em outra
+Valida o algoritmo de pontuação e as regras da partida (22 testes EditMode). O projeto **não** pode estar aberto em outra
 janela da Unity.
 
 ```powershell
@@ -320,10 +323,16 @@ das pernas, sem sol ou espelho atrás. O Kinect deve ficar entre 0,6 e 1,8 m do 
 
 | Situação | Ação |
 |---|---|
-| Com Kinect | Mão levantada move o cursor (só aparece quando há botões na tela); parar sobre o botão seleciona |
-| Pausa | Braços cruzados no peito por ~1 s · teclado: **P** (e **Esc** na versão final) |
-| Sem Kinect (simulado) | Mouse = mão direita; **Espaço** = as duas mãos para cima; **H** = sair do quadro |
-| Debug (só no Editor) | **Enter** confirma/pula · **Esc** volta ao menu · **F1** mostra/esconde info · **F2** troca a fonte (Auto → Kinect → Simulado) · **2/3/4** na seleção de jogadores |
+| Kinect ou webcam | Mão levantada move o cursor (só aparece quando há botões na tela); parar sobre o botão seleciona |
+| Mouse (menus) | Mexer o mouse passa o cursor para ele; **clique** aciona o botão na hora. Parado por 4 s, a mão volta a controlar |
+| Teclado (menus) | **Enter** ou **Espaço** = "levantar a mão" (começar / confirmar) · **setas** ou **Tab** escolhem o botão, **Enter** aciona · **2/3/4** escolhem os jogadores · **S** liga as regras surpresa |
+| Pausa | Braços cruzados no peito por ~1 s · teclado: **Esc** ou **P**. Na escolha de jogadores, no "como jogar" e no placar final, **Esc** volta à tela inicial |
+| Webcam | **F3** troca de câmera (a escolha fica salva) |
+| Sem sensor (simulado) | Mouse = mão direita; **Espaço** = as duas mãos para cima; **H** = sair do quadro |
+| Debug (Editor / versão de teste) | **Backspace** volta ao menu · **F1** mostra/esconde info · **F2** troca a fonte (Auto → Kinect → Webcam → Simulado) |
+
+Mouse e teclado valem também na versão final. Para um jogo só por gestos, desmarque
+**Mouse And Keyboard Enabled** em `Data/Settings/GameSettings.asset`.
 
 Menu **Imitações** no editor:
 
@@ -348,6 +357,52 @@ Menu **Imitações** no editor:
 
 **Versão Final ▸ Gerar versão de teste (com debug)** gera a mesma coisa com as teclas de debug
 ligadas (Enter, F1, F2…), útil para ensaiar.
+
+## Versão PC (webcam)
+
+Branch `pc-webcam`. O jogo usa a webcam no lugar do Kinect, no estilo de jogos como o **Starri**:
+a imagem passa por um modelo de pose (BlazePose, do MediaPipe) rodando na GPU pelo
+**Unity Inference Engine** (`com.unity.ai.inference`, já no `manifest.json`). A mesma build continua
+usando o Kinect se ele estiver conectado (Auto: Kinect → webcam → simulado).
+
+**Requisitos:** Windows 10/11 64 bits, placa de vídeo com DirectX 11 (qualquer uma dos últimos ~10 anos,
+inclusive integradas) e uma webcam (720p é o ideal).
+
+**Primeira vez no editor:** ao abrir o projeto, a Unity pergunta se pode baixar os modelos de pose
+(≈33 MB, dos exemplos oficiais do Inference Engine; conferidos por SHA-256). Também dá para baixar por
+**Imitações ▸ Webcam ▸ Baixar modelos**. Os modelos não ficam no Git.
+
+**Gerar o .exe:** **Imitações ▸ Versão Final ▸ Gerar versão PC (webcam)** → `Builds/ImitacoesPC/`.
+Copie a pasta inteira; o PC de destino não precisa de Unity nem de SDK do Kinect.
+
+**Como se posicionar:**
+
+- Fique a uns **3 metros** da câmera, de corpo inteiro (da cabeça aos pés). Uma webcam comum vê bem menos
+  que o Kinect na vertical: a 2 m ela não enquadra a mão levantada.
+- Luz de frente (não contra uma janela) e roupa que contraste com o fundo.
+- Só o jogador da vez na frente da câmera: o modelo rastreia uma pessoa.
+
+**Como fica rápido e fluido:**
+
+- O recorte da imagem é feito na GPU direto na entrada do modelo; a leitura do resultado é assíncrona
+  (o jogo não espera a GPU).
+- O detector de pessoa só roda para **achar** o jogador; depois cada frame usa a região do frame anterior
+  (um modelo por frame, como o MediaPipe).
+- Qualidade automática: começa no modelo **full**; se a média passar de 45 ms por frame, troca sozinho
+  para o **lite**. Dá para fixar em `Webcam ▸ Quality` no Inspector.
+- **Fiel ao movimento:** usa os pontos **3D** do BlazePose (em metros), não uma projeção 2D. A pontuação
+  compara direções dos ossos em 3D, como com o Kinect.
+
+**Ajustes** (componente `Webcam Body Source`, criado sozinho ao dar Play): câmera, resolução, FPS,
+campo de visão, limiares de detecção e qualidade do modelo.
+
+| Sintoma | O que fazer |
+|---|---|
+| *Modelos de pose não encontrados* | **Imitações ▸ Webcam ▸ Baixar modelos** (no editor) e gere a build de novo |
+| *Nenhuma webcam encontrada* / *a webcam parou de enviar imagens* | Feche outros programas que usam a câmera (Teams, Zoom, OBS) |
+| Câmera errada (ex.: câmera virtual do OBS) | **F3** até chegar na certa |
+| *Afaste-se um pouco do sensor* | Cabeça ou pés fora da imagem: vá para trás |
+| Boneco tremendo ou atrasado | Mais luz; no Inspector, `Quality = Lite` em PCs fracos |
 
 ## Solução de problemas do Kinect
 
@@ -376,6 +431,10 @@ Assets/_Imitacoes/
 │   ├── Players/Jogador1..4.asset     nome e cor de cada jogador
 │   ├── Themes/ThemeCatalog.asset     lista de temas sorteáveis (edite no Inspector)
 │   └── Settings/GameSettings.asset   tempos, gravação, gestos, pontuação do Mestre
+├── Resources/
+│   ├── Audio/                        sons e músicas
+│   ├── Shaders/                      recorte da imagem da webcam na GPU (compute shader)
+│   └── Models/BlazePose/             modelos de pose da webcam (baixados pelo editor, fora do Git)
 ├── Scripts/
 │   ├── Runtime/  [Imitacoes.Runtime]  não depende do Kinect
 │   │   ├── Body/         modelo de corpo (BodyFrame, JointData, IBodySource)
@@ -387,13 +446,15 @@ Assets/_Imitacoes/
 │   │   ├── UI/  Visual/  telas, bonecos 3D (Avatar3DView) e 2D (SkeletonView)
 │   │   └── Config/       GameSettings, PlayerConfig, ThemeCatalog
 │   ├── Kinect/   [Imitacoes.Kinect]   KinectBodySource: P/Invoke na Kinect10.dll (só com KINECT_V1)
-│   └── Editor/   [Imitacoes.Editor]   ProjectSetup, SceneBuilder
-└── Tests/EditMode/                    testes do algoritmo de pontuação
+│   ├── Webcam/   [Imitacoes.Webcam]   WebcamBodySource + BlazePoseDecoder (Inference Engine, GPU)
+│   └── Editor/   [Imitacoes.Editor]   ProjectSetup, SceneBuilder, FinalBuild, WebcamModels
+└── Tests/EditMode/                    testes da pontuação e da partida (MatchState)
 Docs/KINECT_SETUP.md                   anotações antigas de instalação (inclui Kinect v2)
 ```
 
 ```
 Kinect10.dll (System32) ←P/Invoke— Imitacoes.Kinect → Imitacoes.Runtime ← Imitacoes.Editor / Tests
+Webcam → Inference Engine (GPU) ←— Imitacoes.Webcam → Imitacoes.Runtime
 ```
 
 ## Algoritmo de pontuação
@@ -403,6 +464,7 @@ Kinect10.dll (System32) ←P/Invoke— Imitacoes.Kinect → Imitacoes.Runtime �
 2. Distância entre frames: ângulo médio entre os ossos, com peso maior para braços e pernas e
    ênfase nos ossos que o Mestre mais movimentou; o giro do corpo também conta.
 3. **DTW** (alinhamento temporal) tolera começar um pouco antes ou depois; a versão espelhada
-   também é aceita.
+   também é aceita. Os instantes em que o Mestre saiu do quadro não entram na média (não dão
+   pontos de graça) e o Mestre precisa aparecer em pelo menos 60% da gravação.
 4. A distância vira nota de 0 a 100 por uma curva exigente.
 5. O Mestre recebe **10% da soma** das notas dos imitadores (configurável em `GameSettings`).

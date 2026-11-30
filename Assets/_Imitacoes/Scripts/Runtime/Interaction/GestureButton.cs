@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -18,6 +19,10 @@ namespace Imitacoes.Interaction
     /// Tolerância ao tremor da mão:
     /// - depois de entrar, o botão continua "em cima" numa área maior (margem <see cref="stickyMargin"/>);
     /// - saídas curtas (menos de <see cref="exitGraceSeconds"/>) só pausam o progresso, não contam como saída.
+    ///
+    /// Mouse e teclado (versão PC):
+    /// - com o cursor no modo mouse, o botão NÃO enche sozinho: aciona no clique (como um botão normal);
+    /// - o <see cref="MenuKeyboardNavigator"/> dá foco pelo teclado (setas/Tab) e aciona com Enter/Espaço.
     /// </summary>
     [AddComponentMenu("Imitações/Gesture Button")]
     [RequireComponent(typeof(RectTransform))]
@@ -26,8 +31,19 @@ namespace Imitacoes.Interaction
         /// <summary>Tempo padrão de hover (o GameManager copia do GameSettings).</summary>
         public static float DefaultHoldSeconds = 1.5f;
 
-        /// <summary>Permite clicar com o mouse (só no modo debug).</summary>
+        /// <summary>Permite clicar com o mouse (GameSettings: mouse e teclado, ou modo debug).</summary>
         public static bool MouseClickEnabled;
+
+        /// <summary>Botões visíveis agora (para a navegação pelo teclado).</summary>
+        public static IReadOnlyList<GestureButton> Visible => visible;
+        private static readonly List<GestureButton> visible = new List<GestureButton>();
+
+        /// <summary>Botão com o foco do teclado (null = nenhum).</summary>
+        public static GestureButton KeyboardFocus { get; private set; }
+
+        // Um clique aciona só UM botão, e nunca um botão que acabou de aparecer no mesmo frame
+        // (ex.: o clique que trocou de tela não pode acionar o botão da tela nova).
+        private static int clickConsumedFrame = -1;
 
         /// <summary>Quantos botões estão visíveis agora (o cursor da mão só aparece se houver algum).</summary>
         public static int VisibleCount { get; private set; }
@@ -40,7 +56,21 @@ namespace Imitacoes.Interaction
 
         // Zera o contador a cada Play (caso "Enter Play Mode" sem recarregar o domínio esteja ligado).
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStatics() => VisibleCount = 0;
+        private static void ResetStatics()
+        {
+            VisibleCount = 0;
+            visible.Clear();
+            KeyboardFocus = null;
+            clickConsumedFrame = -1;
+        }
+
+        /// <summary>Muda o foco do teclado (toca o som de hover, como o cursor).</summary>
+        public static void SetKeyboardFocus(GestureButton button)
+        {
+            if (button == KeyboardFocus) return;
+            KeyboardFocus = button;
+            if (button != null) AnyHoverStarted?.Invoke(button);
+        }
 
         [SerializeField] private TMP_Text label;
         [SerializeField, Tooltip("Fundo/borda que muda de cor ao passar o cursor.")]
@@ -71,6 +101,7 @@ namespace Imitacoes.Interaction
         private float progress;
         private bool locked;
         private float outsideTime;
+        private int enabledFrame;
         private static GestureButton hoverOwner;
 
         /// <summary>Cursor dentro do retângulo real (sem a margem de tolerância).</summary>
@@ -78,6 +109,7 @@ namespace Imitacoes.Interaction
 
         public float HoldSeconds => useDefaultHoldTime ? DefaultHoldSeconds : holdSeconds;
         public bool IsHovered { get; private set; }
+        public bool IsKeyboardFocused => KeyboardFocus == this;
         public float Progress01 => progress;
 
         public string Label
@@ -123,12 +155,16 @@ namespace Imitacoes.Interaction
             locked = true; // precisa sair e entrar de novo: evita acionar ao trocar de tela
             IsHovered = false;
             outsideTime = 0f;
+            enabledFrame = Time.frameCount;
             VisibleCount++;
+            if (!visible.Contains(this)) visible.Add(this);
         }
 
         private void OnDisable()
         {
             if (hoverOwner == this) hoverOwner = null;
+            if (KeyboardFocus == this) KeyboardFocus = null;
+            visible.Remove(this);
             VisibleCount = System.Math.Max(0, VisibleCount - 1);
             if (rect != null) rect.localScale = baseScale;
         }
@@ -170,6 +206,10 @@ namespace Imitacoes.Interaction
             {
                 // pausa
             }
+            else if (IsHovered && cursor.IsMouse)
+            {
+                progress = 0f; // mouse: aciona no clique, não por tempo parado em cima
+            }
             else if (IsHovered)
             {
                 progress += dt / HoldSeconds;
@@ -186,8 +226,12 @@ namespace Imitacoes.Interaction
 
             if (IsHovered && !locked) cursor.ReportHoverProgress(progress);
 
-            if (MouseClickEnabled && IsHovered && Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
+            // Clique: vale mesmo com o botão "travado" (o clique é intencional, não um acidente de hover).
+            if (MouseClickEnabled && StrictInside && cursor.IsMouse && Mouse.current != null
+                && Mouse.current.leftButton.wasPressedThisFrame
+                && clickConsumedFrame != Time.frameCount && enabledFrame != Time.frameCount)
             {
+                clickConsumedFrame = Time.frameCount;
                 Select();
                 return;
             }
@@ -224,10 +268,11 @@ namespace Imitacoes.Interaction
                     fillRect.offsetMin = fillRect.offsetMax = Vector2.zero;
                 }
             }
-            if (hoverOutline != null) hoverOutline.enabled = IsHovered;
-            if (background != null) background.color = IsHovered ? hoverColor : normalColor;
+            bool highlighted = IsHovered || IsKeyboardFocused;
+            if (hoverOutline != null) hoverOutline.enabled = highlighted;
+            if (background != null) background.color = highlighted ? hoverColor : normalColor;
 
-            Vector3 targetScale = IsHovered ? baseScale * hoverScale : baseScale;
+            Vector3 targetScale = highlighted ? baseScale * hoverScale : baseScale;
             rect.localScale = Vector3.Lerp(rect.localScale, targetScale, 1f - Mathf.Exp(-15f * dt));
         }
     }

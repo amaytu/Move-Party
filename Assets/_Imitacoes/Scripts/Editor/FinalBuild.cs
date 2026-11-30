@@ -14,6 +14,8 @@ namespace Imitacoes.Editor
     /// - <b>Gerar versão final (.exe)</b>: build de release em <c>Builds/Imitacoes/Imitacoes.exe</c>.
     ///   Teclas de debug e o texto de debug ficam desligados (só existem no Editor / Development Build).
     /// - <b>Gerar versão de teste (com debug)</b>: mesma coisa, com as teclas de debug ligadas.
+    /// - <b>Gerar versão PC (webcam)</b>: para qualquer PC com webcam, sem Kinect. Confere os modelos de pose
+    ///   e sai em <c>Builds/ImitacoesPC</c>. (A mesma build também usa o Kinect se ele estiver conectado.)
     ///
     /// No PC da apresentação basta copiar a pasta <c>Builds/Imitacoes</c> inteira e ter o
     /// Kinect for Windows Runtime (ou SDK) 1.8 instalado.
@@ -24,6 +26,7 @@ namespace Imitacoes.Editor
         private const string ProductName = "Imitações";
         private const string CompanyName = "Move & Party";
         private const string OutputFolder = "Builds/Imitacoes";
+        private const string PcOutputFolder = "Builds/ImitacoesPC";
         private const string ExeName = "Imitacoes.exe";
         private const string MainScene = "Assets/_Imitacoes/Scenes/Main.unity";
 
@@ -33,6 +36,12 @@ namespace Imitacoes.Editor
         [MenuItem(MenuRoot + "Gerar versão de teste (com debug)", priority = 101)]
         private static void BuildDevelopment() => Build(development: true);
 
+        [MenuItem(MenuRoot + "Gerar versão PC (webcam)", priority = 110)]
+        private static void BuildPc() => Build(development: false, pc: true);
+
+        [MenuItem(MenuRoot + "Gerar versão PC de teste (webcam, com debug)", priority = 111)]
+        private static void BuildPcDevelopment() => Build(development: true, pc: true);
+
         [MenuItem(MenuRoot + "Abrir pasta da versão final", priority = 120)]
         private static void OpenFolder()
         {
@@ -41,9 +50,9 @@ namespace Imitacoes.Editor
             else EditorUtility.DisplayDialog("Versão final", "Ainda não existe. Use \"Gerar versão final (.exe)\".", "OK");
         }
 
-        private static void Build(bool development)
+        private static void Build(bool development, bool pc = false)
         {
-            if (!ConfirmKinect()) return;
+            if (pc ? !EnsureWebcamModels() : !ConfirmKinect()) return;
             ApplyPlayerSettings();
 
             string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
@@ -52,7 +61,7 @@ namespace Imitacoes.Editor
             var options = new BuildPlayerOptions
             {
                 scenes = scenes,
-                locationPathName = Path.Combine(OutputFolder, ExeName),
+                locationPathName = Path.Combine(pc ? PcOutputFolder : OutputFolder, ExeName),
                 target = BuildTarget.StandaloneWindows64,
                 targetGroup = BuildTargetGroup.Standalone,
                 options = development ? BuildOptions.Development : BuildOptions.None,
@@ -74,6 +83,17 @@ namespace Imitacoes.Editor
             }
         }
 
+        /// <summary>A versão PC depende dos modelos de pose (pasta Resources): baixa se faltarem.</summary>
+        private static bool EnsureWebcamModels()
+        {
+            if (Imitacoes.EditorTools.WebcamModels.AllPresent) return true;
+            if (!EditorUtility.DisplayDialog("Modelos da webcam",
+                    "Os modelos de pose não foram baixados. Sem eles a versão PC não consegue usar a webcam.\n\nBaixar agora (≈33 MB)?",
+                    "Baixar", "Cancelar"))
+                return false;
+            return Imitacoes.EditorTools.WebcamModels.Download(interactive: true);
+        }
+
         /// <summary>Sem o símbolo KINECT_V1 a build sai só com o sensor simulado.</summary>
         private static bool ConfirmKinect()
         {
@@ -82,7 +102,7 @@ namespace Imitacoes.Editor
 
             return EditorUtility.DisplayDialog("Kinect não ativado",
                 "O símbolo KINECT_V1 não está ligado (o SDK 1.8 não foi encontrado neste PC).\n\n" +
-                "A versão gerada vai funcionar só com o sensor simulado (mouse). Gerar mesmo assim?",
+                "A versão gerada vai usar a webcam (se os modelos estiverem baixados) ou o sensor simulado. Gerar mesmo assim?",
                 "Gerar mesmo assim", "Cancelar");
         }
 

@@ -17,14 +17,14 @@ namespace Imitacoes.Game
             Game.SetNeutralAccent();
             Game.UI.HideAll();
             Game.UI.SetBanner(null);
-            Game.UI.ShowLogo("IMITAÇÕES", Hint);
+            Game.UI.ShowLogo("IMITAÇÕES", Game.WithKeyHint(Hint));
             Game.UI.SetSkeletonLayout(SkeletonLayout.LiveOnly);
         }
 
         public override void Tick(float deltaTime)
         {
             float progress = Game.Gestures.GetProgress(GestureType.AnyHandUp);
-            Game.UI.SetSubtitle(progress > 0f ? $"Segure a mão aí... {Mathf.RoundToInt(progress * 100f)}%" : Hint);
+            Game.UI.SetSubtitle(progress > 0f ? $"Segure a mão aí... {Mathf.RoundToInt(progress * 100f)}%" : Game.WithKeyHint(Hint));
         }
 
         public override void OnGesture(GestureType gesture)
@@ -53,7 +53,7 @@ namespace Imitacoes.Game
             Game.SetNeutralAccent();
             Game.UI.HideAll();
             Game.UI.SetBanner(null);
-            Game.UI.ShowTitle("Como jogar", Hint);
+            Game.UI.ShowTitle("Como jogar", Game.WithKeyHint(Hint));
             Game.UI.SetSkeletonLayout(SkeletonLayout.Hidden);
             Game.UI.ShowHowToPlay(true);
         }
@@ -62,7 +62,7 @@ namespace Imitacoes.Game
         {
             timer += deltaTime;
             float progress = Game.Gestures.GetProgress(GestureType.AnyHandUp);
-            Game.UI.SetSubtitle(progress > 0f ? $"Segure a mão aí... {Mathf.RoundToInt(progress * 100f)}%" : Hint);
+            Game.UI.SetSubtitle(progress > 0f ? $"Segure a mão aí... {Mathf.RoundToInt(progress * 100f)}%" : Game.WithKeyHint(Hint));
             if (timer >= AutoAdvanceSeconds) Begin();
         }
 
@@ -92,7 +92,9 @@ namespace Imitacoes.Game
             Game.SetNeutralAccent();
             Game.UI.HideAll();
             Game.UI.SetBanner(null);
-            Game.UI.ShowTitle("Quantos jogadores?", "Pare a mão sobre um botão até o anel completar");
+            Game.UI.ShowTitle("Quantos jogadores?", Game.KeysEnabled
+                ? "Pare a mão sobre um botão até o anel completar, clique, ou aperte 2, 3 ou 4"
+                : "Pare a mão sobre um botão até o anel completar");
             Game.UI.ShowPlayerCountButtons(true);
             Game.UI.ShowSurpriseToggle(true, Game.SurpriseMode);
             Game.UI.SetSkeletonLayout(SkeletonLayout.Hidden);

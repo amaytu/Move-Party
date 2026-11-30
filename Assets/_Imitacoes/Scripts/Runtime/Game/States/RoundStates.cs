@@ -49,7 +49,7 @@ namespace Imitacoes.Game
             }
 
             float progress = Game.Gestures.GetProgress(GestureType.AnyHandUp);
-            Game.UI.SetSubtitle(progress > 0f ? $"Segure a mão aí... {Mathf.RoundToInt(progress * 100f)}%" : RaiseHint);
+            Game.UI.SetSubtitle(progress > 0f ? $"Segure a mão aí... {Mathf.RoundToInt(progress * 100f)}%" : Game.WithKeyHint(RaiseHint));
         }
 
         public override void OnGesture(GestureType gesture)
@@ -124,7 +124,8 @@ namespace Imitacoes.Game
     {
         private const float MasterFeedbackSeconds = 2.5f;
         private const float ImitatorFeedbackSeconds = 4.5f; // tempo para a reação da nota (contagem + frase + confete)
-        private const float MinimumTrackedFraction = 0.3f;
+        // Mestre visto em menos que isso do clipe = grava de novo (o movimento ficaria incompleto).
+        private const float MinimumTrackedFraction = 0.6f;
 
         private readonly bool master;
         private bool finished;

@@ -130,6 +130,26 @@ namespace Imitacoes.Tests
             Assert.AreEqual(0f, Cmp(master, empty).Score);
         }
 
+        [Test]
+        public void MestreSaiDoQuadro_NaoDaPontosDeGraca()
+        {
+            // Mestre acena 1,5 s e some do quadro; imitador fica parado o tempo todo.
+            // Antes da correção os frames sem o Mestre valiam distância 0 e a nota ia lá em cima.
+            MotionClip master = Clip(t => Wave(t));
+            for (int i = Mathf.RoundToInt(Fps * 1.5f); i < master.FrameCount; i++) master.Frames[i] = new BodyFrame();
+
+            MotionClip idle = Clip(t => (0.15f, 0.15f));
+            Assert.LessOrEqual(Cmp(master, idle).Score, 40f);
+        }
+
+        [Test]
+        public void MestreSemNenhumFrameValido_NotaZero()
+        {
+            var master = new MotionClip(Fps);
+            for (int i = 0; i < Fps * Duration; i++) master.AddFrameCopy(new BodyFrame());
+            Assert.AreEqual(0f, Cmp(master, Clip(t => Wave(t))).Score);
+        }
+
         // ------------------------------------------------------------------ Gerador de movimento
 
         /// <summary>Acenar com os dois braços (abdução oscilando entre 0,2 e 2,8 rad).</summary>
